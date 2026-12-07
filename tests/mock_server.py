@@ -24,12 +24,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import hoptics_scope_net as hn
 NETCFG = hn.net_config({"net_source": "corescope", "net_mine": ["A1B2C3D4E5F6", "0BADC0FFEE00"], "mqtt_pass": "x"})
 _col = hn.Collector(NETCFG["net_mine"]); _col.status("live")
+NETCFG["net_regions"] = ["SMF", "SCK"]
+_col.set_directory({"A1B2C3D4E5F6": {"region": "SMF", "name": ""}, "C0FFEE123456": {"region": "SMF", "name": ""}, "D00D00D00D00": {"region": "SMF", "name": ""}, "1234567890AB": {"region": "SCK", "name": ""}, "FACEFACE0001": {"region": "SMF", "name": ""}, "BEEF00112233": {"region": "SMF", "name": ""}, "AAAA00000001": {"region": "SFO", "name": ""}, "AAAA00000002": {"region": "STS", "name": ""}, "AAAA00000003": {"region": "RNO", "name": ""}, "AAAA00000004": {"region": "LAX", "name": ""}},
+    {"SMF": {"name": "SMF", "lat": 38.6954, "lon": -121.5908}, "SCK": {"name": "SCK", "lat": 37.894, "lon": -121.238}, "SFO": {"name": "SFO", "lat": 37.6213, "lon": -122.379}, "STS": {"name": "STS", "lat": 38.509, "lon": -122.8128}, "RNO": {"name": "RNO", "lat": 39.4991, "lon": -119.7681}, "LAX": {"name": "LAX", "lat": 33.9425, "lon": -118.4081}})
 OBS = [("A1B2C3D4E5F6", "BLUFFS HOPTICS RC32"), ("C0FFEE123456", "Folsom Ridge Obs"), ("D00D00D00D00", "Auburn W6EK Obs"), ("1234567890AB", "Rocklin MQTT"), ("FACEFACE0001", "Elk Grove Obs"), ("BEEF00112233", "Davis Hilltop")]
 for k in range(400):
     d = hn.decode(bytes([random.choice([0x11, 0x15, 0x15, 0x09, 0x0e, 0x22]), 0x40 | random.randint(0, 5)]) + bytes(random.getrandbits(8) for _ in range(12 + k % 7)))
     if not d: continue
     for o in random.sample(OBS, random.randint(1, 4)):
-        _col.add(dict(d, obs=o[0], name=o[1], snr=round(random.uniform(-12, 11), 1), rssi=random.randint(-120, -70)))
+        _col.add(dict(d, obs=o[0], name=o[1], snr=round(random.uniform(-12, 11), 1), rssi=random.randint(-120, -70)), frozenset(NETCFG['net_regions']))
+    _col.add(dict(d, obs='AAAA0000000%d' % (k % 4 + 1), name='far', snr=1.0, rssi=-90), frozenset(NETCFG['net_regions']))
 NETSNAP = _col.snapshot(NETCFG); NETSNAP["recent"][0]["hash"] = "%016X" % 7
 class H(SimpleHTTPRequestHandler):
     def log_message(self, *a): pass

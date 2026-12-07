@@ -24,16 +24,21 @@ import struct
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 MAX_MSG = 64 * 1024        # largest message kept (a MeshCore packet is < 256 bytes; JSON around it is small)
 MAX_HDR = 16 * 1024        # largest HTTP response header block
-MAX_RATE = 60              # messages handled per second; the rest are counted and skipped
+MAX_RATE = 60              # messages handled per second on average...
+MAX_BURST = 600            # ...with bursts up to this many (CoreScope sends in clumps); the rest are counted and skipped
+MAX_DIR = 1024 * 1024      # largest observer directory accepted
+DIR_EVERY = 1800           # refresh the observer directory every 30 minutes
 MAX_OBS = 200
 MAX_RECENT = 60
 MAX_SEEN = 4000
 MAX_MINE = 32
 TIMEOUT = 20
 HEX = re.compile(r"[0-9A-Fa-f]+")
+REGION = re.compile(r"[A-Za-z0-9.?]{1,12}")
 HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*|[0-9a-f:]{2,39}", re.I)
 CTRL = re.compile(r"[\x00-\x1f\x7f]+")
 TYPES = {0: "req", 1: "resp", 2: "dm", 3: "ack", 4: "advert", 5: "grp", 6: "gdata", 7: "anon", 8: "path", 9: "trace", 10: "multi", 11: "ctrl", 15: "raw"}
@@ -44,6 +49,7 @@ NET_DEFAULTS = {
     "mqtt_host": "", "mqtt_port": 8883, "mqtt_transport": "tls",  # tls | tcp | wss
     "mqtt_path": "/mqtt", "mqtt_user": "", "mqtt_pass": "", "mqtt_topic": "meshcore/+/+/packets",
     "net_mine": [],
+    "net_regions": [],                        # region codes to keep (e.g. SMF); empty = every region
 }
 
 
@@ -100,6 +106,9 @@ def net_config(raw):
     topic = text(raw.get("mqtt_topic"), 160)
     if topic and re.fullmatch(r"[\w+#/.-]+", topic) and ("#" not in topic or topic.endswith("#")):
         c["mqtt_topic"] = topic
+    regs = raw.get("net_regions")
+    if isinstance(regs, list):
+        c["net_regions"] = sorted({r.upper() for r in regs if isinstance(r, str) and REGION.fullmatch(r)})[:64]
     mine = raw.get("net_mine")
     if isinstance(mine, list):
         c["net_mine"] = sorted({m.upper()[:12] for m in mine if isinstance(m, str) and re.fullmatch(r"[0-9A-Fa-f]{8,64}", m)})[:MAX_MINE]
@@ -167,6 +176,8 @@ def parse_item(data, topic=""):
         seg = topic.split("/")                    # meshcore/{IATA}/{PUBLIC_KEY}/packets
         oid = seg[2] if len(seg) >= 4 and re.fullmatch(r"[0-9A-Fa-f]{12,64}", seg[2]) else ""
     d["obs"] = oid.upper()[:12]
+    seg = topic.split("/")
+    d["region"] = seg[1].upper() if len(seg) >= 4 and REGION.fullmatch(seg[1]) else ""
     d["name"] = text(data.get("observer_name", data.get("origin")), 32)
     d["snr"] = _num(data.get("snr", data.get("SNR")), -40, 40)
     d["rssi"] = _num(data.get("rssi", data.get("RSSI")), -160, 10)
@@ -184,7 +195,11 @@ class Collector:
         self.seen = collections.OrderedDict()
         self.minutes = collections.deque(maxlen=60)
         self.types = collections.Counter()
-        self.reports = self.unique = self.skipped = 0
+        self.reports = self.unique = self.skipped = self.filtered = 0
+        self.directory = {}                      # observer key prefix -> {"region", "name"}
+        self.region_info = {}                    # code -> {"name", "lat", "lon"}
+        self.region_reports = collections.Counter()
+        self.dir_error = ""
         self.state, self.error, self.since = "off", "", 0
 
     def status(self, state, error=""):
@@ -193,9 +208,23 @@ class Collector:
             if state == "live":
                 self.since = int(time.time())
 
-    def add(self, d):
+    def set_directory(self, directory, regions):
+        with self.lock:
+            self.directory, self.region_info, self.dir_error = directory, regions, ""
+
+    def region_of(self, d):
+        e = self.directory.get(d["obs"])
+        return (e and e["region"]) or d.get("region") or "?"
+
+    def add(self, d, keep=()):
+        """Count one report; reports from regions not in keep (when keep is set) are only tallied."""
         now = int(time.time())
         with self.lock:
+            reg = d["region"] = self.region_of(d)
+            self.region_reports[reg] += 1
+            if keep and reg not in keep:
+                self.filtered += 1
+                return
             self.reports += 1
             m = now // 60
             if self.minutes and self.minutes[-1][0] == m:
@@ -206,10 +235,11 @@ class Collector:
             if o is None:
                 if len(self.obs) >= MAX_OBS:
                     del self.obs[min(self.obs, key=lambda k: self.obs[k]["last"])]
-                o = self.obs[d["obs"]] = {"id": d["obs"], "name": "", "n": 0, "first": now, "last": now, "snr_sum": 0.0, "snr_n": 0, "snr": None, "rssi": None}
+                o = self.obs[d["obs"]] = {"id": d["obs"], "region": reg, "name": "", "n": 0, "first": now, "last": now, "snr_sum": 0.0, "snr_n": 0, "snr": None, "rssi": None}
             o["n"] += 1
             o["last"] = now
             o["name"] = d["name"] or o["name"]
+            o["region"] = reg
             if d["snr"] is not None:
                 o["snr"], o["snr_sum"], o["snr_n"] = d["snr"], o["snr_sum"] + d["snr"], o["snr_n"] + 1
             if d["rssi"] is not None:
@@ -229,6 +259,17 @@ class Collector:
             if len(r["heard"]) < 12 and all(h["id"] != d["obs"] for h in r["heard"]):
                 r["heard"].append({"id": d["obs"], "snr": d["snr"], "hops": d["hops"]})
 
+    def _regions(self):
+        """Every region seen in the directory or the feed: its name, centre, observer count and reports."""
+        obs = collections.Counter(e["region"] for e in self.directory.values())
+        out = []
+        for code in sorted(set(obs) | set(self.region_reports)):
+            info = self.region_info.get(code, {})
+            out.append({"code": code, "name": info.get("name") or ("Unknown" if code == "?" else code),
+                        "lat": info.get("lat"), "lon": info.get("lon"), "observers": obs.get(code, 0),
+                        "reports": self.region_reports.get(code, 0)})
+        return out[:120]
+
     def skip(self):
         with self.lock:
             self.skipped += 1
@@ -239,10 +280,11 @@ class Collector:
             obs = sorted(self.obs.values(), key=lambda o: -o["last"])
             return {
                 "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since,
-                "reports": self.reports, "unique": self.unique, "skipped": self.skipped,
+                "reports": self.reports, "unique": self.unique, "skipped": self.skipped, "filtered": self.filtered,
+                "regions": self._regions(), "directory_error": self.dir_error,
                 "types": {TYPES.get(t, str(t)): n for t, n in self.types.items()},
                 "per_min": [[m * 60, n] for m, n in self.minutes if m * 60 > now - 3600],
-                "observers": [{"id": o["id"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
+                "observers": [{"id": o["id"], "region": o["region"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
                                "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine,
                                "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
                 "recent": list(reversed([dict(r, heard=list(r["heard"])) for r in self.recent.values()])),
@@ -533,45 +575,112 @@ def friendly(e):
     return type(e).__name__
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None                               # a redirect is an error here: never follow it anywhere
+
+
+def fetch_json(url, ua, cap=MAX_DIR):
+    ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ctx))
+    req = urllib.request.Request(url, headers={"User-Agent": ua, "Accept": "application/json"})
+    with opener.open(req, timeout=TIMEOUT) as r:  # nosec B310: https only, see directory_base
+        body = r.read(cap + 1)
+    if len(body) > cap:
+        raise NetError("observer list too large")
+    return json.loads(body.decode("utf-8"))
+
+
+def directory_base(feed_url):
+    """https://host[:port] for a wss:// CoreScope feed (its observer list lives there), else None."""
+    p = urllib.parse.urlsplit(feed_url)
+    return f"https://{p.netloc}" if p.scheme == "wss" else None
+
+
+def load_directory(base, ua):
+    """Observer key prefix -> region, and each region's name and centre, from a CoreScope server."""
+    raw = fetch_json(base + "/api/observers", ua)
+    lst = raw.get("observers") if isinstance(raw, dict) else raw
+    if not isinstance(lst, list):
+        raise NetError("observer list not understood")
+    directory = {}
+    for o in lst[:5000]:
+        if not isinstance(o, dict):
+            continue
+        oid, reg = o.get("id"), o.get("iata")
+        if isinstance(oid, str) and re.fullmatch(r"[0-9A-Fa-f]{12,64}", oid) and isinstance(reg, str) and REGION.fullmatch(reg):
+            directory[oid.upper()[:12]] = {"region": reg.upper(), "name": text(o.get("name"), 32)}
+    regions = {}
+    try:
+        names = fetch_json(base + "/api/config/regions", ua, 64 * 1024)
+        coords = fetch_json(base + "/api/iata-coords", ua, 512 * 1024)
+        coords = coords.get("coords", coords) if isinstance(coords, dict) else {}
+        for code in {e["region"] for e in directory.values()}:
+            c = coords.get(code) if isinstance(coords, dict) else None
+            lat = _num(c.get("lat"), -90, 90) if isinstance(c, dict) else None
+            lon = _num(c.get("lon"), -180, 180) if isinstance(c, dict) else None
+            nm = names.get(code) if isinstance(names, dict) else None
+            regions[code] = {"name": text(nm, 40) if isinstance(nm, str) else code, "lat": lat, "lon": lon}
+    except (OSError, ValueError, NetError):
+        pass                                       # names and centres are nice to have; regions still work without
+    return directory, regions
+
+
 class Network(threading.Thread):
     def __init__(self, cfg, ua):
         super().__init__(daemon=True, name="hoptics-network")
         self.cfg, self.ua = cfg, ua
         self.col = Collector(cfg["net_mine"])
+        self.keep = frozenset(cfg["net_regions"])
+        self.dir_at = 0
         self.stop = threading.Event()
         self.conn = None
 
     def _take(self, payload, topic, budget):
-        if budget[1] >= MAX_RATE:
+        now = time.monotonic()                    # token bucket: MAX_RATE a second on average, bursts to MAX_BURST
+        budget[1] = min(MAX_BURST, budget[1] + (now - budget[0]) * MAX_RATE)
+        budget[0] = now
+        if budget[1] < 1:
             self.col.skip()
             return
-        budget[1] += 1
+        budget[1] -= 1
         try:
             d = parse_item(json.loads(payload), topic)
         except (ValueError, UnicodeDecodeError, RecursionError):
             return
         if d:
-            self.col.add(d)
+            self.col.add(d, self.keep)
+
+    def _directory(self):
+        base = directory_base(self.cfg["net_url"])
+        if not base or time.time() - self.dir_at < DIR_EVERY:
+            return
+        self.dir_at = time.time()
+        try:
+            self.col.set_directory(*load_directory(base, self.ua))
+        except Exception as e:                    # the feed still works; regions show as Unknown until the next try
+            with self.col.lock:
+                self.col.dir_error = text(str(e) if isinstance(e, NetError) else friendly(e), 120)
 
     def _run_once(self):
-        budget = [int(time.time()), 0]
+        budget = [time.monotonic(), float(MAX_BURST)]
         src = self.cfg["net_source"]
         if src == "corescope":
+            self._directory()
             self.conn = ws = WebSocket(self.cfg["net_url"], ua=self.ua)
             ws.sock.settimeout(180)               # a busy region is never this quiet: treat it as a dead link
             self.col.status("live")
             while not self.stop.is_set():
                 m = ws.recv()
-                if budget[0] != int(time.time()):
-                    budget[:] = [int(time.time()), 0]
+                if time.time() - self.dir_at >= DIR_EVERY:
+                    self._directory()
                 if m is not None:
                     self._take(m, "", budget)
         else:
             self.conn = mq = Mqtt(self.cfg, self.ua)
             self.col.status("live")
             for topic, payload in mq.messages(self.stop):
-                if budget[0] != int(time.time()):
-                    budget[:] = [int(time.time()), 0]
                 self._take(payload, topic, budget)
 
     def run(self):
