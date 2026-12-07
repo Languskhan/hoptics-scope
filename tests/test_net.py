@@ -160,14 +160,15 @@ real = n.fetch_json
 def fake_fetch(url, ua, cap=n.MAX_DIR):
     if url.endswith("/api/observers"):
         return {"observers": [{"id": "A1B2C3D4E5F60011" + "0" * 48, "iata": "smf", "name": "Bluffs"}, {"id": "C0FFEE123456", "iata": "SFO"},
-                              {"id": "bad", "iata": "SMF"}, {"id": "D00D00D00D00", "iata": "<script>"}, "junk", {"id": "BEEF00112233", "iata": 5}]}
+                              {"id": "bad", "iata": "SMF"}, {"id": "D00D00D00D00", "iata": "<script>"}, "junk", {"id": "BEEF00112233", "iata": 5}, {"id": "5C0000000001", "iata": "SCK", "lat": 37.95, "lon": -121.29}, {"id": "5C0000000002", "iata": "SCK", "lat": 37.96, "lon": -121.3}, {"id": "5C0000000003", "iata": "SCK", "lat": 0, "lon": 0}]}
     if url.endswith("/api/config/regions"):
         return {"SMF": "Sacramento", "SFO": "SFO\x07"}
     return {"coords": {"SMF": {"lat": 38.69, "lon": -121.59}, "SFO": {"lat": "x", "lon": 999}}}
 n.fetch_json = fake_fetch
 dirx, regs = n.load_directory("https://h", "t")
 n.fetch_json = real
-assert dirx == {"A1B2C3D4E5F6": {"region": "SMF", "name": "Bluffs"}, "C0FFEE123456": {"region": "SFO", "name": ""}}, dirx
+assert {k: v for k, v in dirx.items() if not k.startswith("5C")} == {"A1B2C3D4E5F6": {"region": "SMF", "name": "Bluffs"}, "C0FFEE123456": {"region": "SFO", "name": ""}}, dirx
+assert regs["SCK"]["lat"] in (37.95, 37.96) and regs["SCK"]["lon"] in (-121.29, -121.3), regs["SCK"]
 assert regs["SMF"] == {"name": "Sacramento", "lat": 38.69, "lon": -121.59} and regs["SFO"]["lat"] is None and "\x07" not in regs["SFO"]["name"], regs
 assert n.directory_base("wss://scope.sacmesh.org/ws") == "https://scope.sacmesh.org" and n.directory_base("ws://10.0.0.5/ws") is None
 col = n.Collector()
@@ -177,7 +178,7 @@ for obs in ("A1B2C3D4E5F6", "C0FFEE123456", "999999999999"):
     col.add(dict(pk, obs=obs, name="x", snr=1.0, rssi=-90), frozenset({"SMF"}))
 s = col.snapshot(c)
 assert s["reports"] == 1 and s["filtered"] == 2 and [o["region"] for o in s["observers"]] == ["SMF"], s
-assert {r["code"]: r["reports"] for r in s["regions"]} == {"SMF": 1, "SFO": 1, "?": 1}, s["regions"]
+assert {r["code"]: r["reports"] for r in s["regions"]} == {"SMF": 1, "SFO": 1, "?": 1, "SCK": 0}, s["regions"]
 i = n.parse_item(mq, "meshcore/SCK/0102030405060708090A/packets")
 assert i["region"] == "SCK" and n.parse_item(mq, "meshcore/<x>/0102030405060708090A/packets")["region"] == ""
 assert n.net_config({"net_regions": ["smf", "SCK", "<b>", 3, "A" * 20]})["net_regions"] == ["SCK", "SMF"]

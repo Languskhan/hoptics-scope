@@ -604,13 +604,16 @@ def load_directory(base, ua):
     lst = raw.get("observers") if isinstance(raw, dict) else raw
     if not isinstance(lst, list):
         raise NetError("observer list not understood")
-    directory = {}
+    directory, spots = {}, {}
     for o in lst[:5000]:
         if not isinstance(o, dict):
             continue
         oid, reg = o.get("id"), o.get("iata")
         if isinstance(oid, str) and re.fullmatch(r"[0-9A-Fa-f]{12,64}", oid) and isinstance(reg, str) and REGION.fullmatch(reg):
             directory[oid.upper()[:12]] = {"region": reg.upper(), "name": text(o.get("name"), 32)}
+            lat, lon = _num(o.get("lat"), -90, 90), _num(o.get("lon"), -180, 180)
+            if lat is not None and lon is not None and (lat or lon):
+                spots.setdefault(reg.upper(), []).append((lat, lon))
     regions = {}
     try:
         names = fetch_json(base + "/api/config/regions", ua, 64 * 1024)
@@ -624,6 +627,11 @@ def load_directory(base, ua):
             regions[code] = {"name": text(nm, 40) if isinstance(nm, str) else code, "lat": lat, "lon": lon}
     except (OSError, ValueError, NetError):
         pass                                       # names and centres are nice to have; regions still work without
+    for code, pts in spots.items():                # no centre from the server: use the middle of its observers
+        r = regions.setdefault(code, {"name": code, "lat": None, "lon": None})
+        if r["lat"] is None or r["lon"] is None:
+            pts = sorted(pts)
+            r["lat"], r["lon"] = pts[len(pts) // 2][0], sorted(p[1] for p in pts)[len(pts) // 2]   # median: one odd spot can't drag it
     return directory, regions
 
 

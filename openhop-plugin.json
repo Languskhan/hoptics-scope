@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "hoptics.scope",
   "name": "Hoptics Scope",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Hoptics Scope: a command deck for your openHop repeater. Doppler map, live traffic, companion chat with Message Detective, a weather/earthquake alerts desk you send from by hand, and Hoptics Network (your region's observers, read-only). Opens no network port.",
   "ui": {
     "type": "application",
