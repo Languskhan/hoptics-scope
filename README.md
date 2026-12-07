@@ -22,15 +22,16 @@ You must be signed in to the openHop dashboard; Scope uses the same login.
 
 | Page | What you can do |
 | --- | --- |
-| Command Deck | Tap any tile, chart or bar for detail and time ranges (1h to 7d). Tap a packet type to filter Live Traffic. |
+| Command Deck | Tap a tile, chart or bar for detail and time ranges (1h to 7d); the Neighbours tile opens the map. Tap a packet type to filter Live Traffic. |
 | Live Traffic | Filter by type or outcome, search by hash, pause. Tap a packet for its story, path and raw bytes. |
-| Scope & Nodes | Scroll or pinch to zoom, drag to move, **FIT** to show everyone. Tap a node for link quality, distance and Message. Dotted trails are likely routes (a short hop code matched more than one repeater). |
+| Scope & Nodes | Scroll or pinch to zoom, drag to move, **FIT** to zoom to neighbours within about 250 miles. Only neighbours that share a location appear on the map. Tap a node for link quality and distance; a Message button appears when Chat is connected and it's one of your contacts. Dotted trails are likely routes (a short hop code matched more than one repeater). |
 | Chat | **Connect** takes the companion link (the MeshCore app is signed out while Scope holds it). Tap the status on a sent message to open Message Detective. **Release link** gives it back. |
-| Alerts | Set area, radius, quake size and channel. **Send** posts the alert text to your alert channel; **Details** shows the full alert first. |
+| Alerts | Set area, radius, quake size and channel. **Send** posts the alert text to your alert channel through openHop (not yet confirmed with a live send; please report how it goes); **Details** shows the full alert first. |
 | Settings | Miles or km, animations, and the street map (off by default; when on, map pictures load from OpenStreetMap). |
 
 ## Security
 
+- The page itself is reachable by anyone who can reach your repeater, but it shows no data and can do nothing without your openHop login.
 - The page loads nothing from the internet (strict content policy), except OpenStreetMap pictures if you turn the street map on.
 - The alerts service opens **no network port**. It writes its results where only signed-in openHop users can read them.
 - Mesh names and messages are always shown as plain text, never run as code.
