@@ -358,3 +358,16 @@ button { cursor: pointer; }
 .form.one { grid-template-columns: 1fr; margin: 12px 0; }
 @media (max-width: 760px) { .mini-stats.five { grid-template-columns: repeat(2, minmax(0, 1fr)); } .prow.nrow3 { grid-template-columns: 96px minmax(0, 1fr) 76px; gap: 8px; } .prow.nrow3 > span:nth-child(1), .prow.nrow3 > span:nth-child(3) { display: none; } .prow.nrow4 { grid-template-columns: minmax(0, 1fr) 118px 60px; gap: 8px; } .prow.nrow4 > span:nth-child(3) { display: none; } }
 @media (max-width: 760px) { .nav { justify-content: flex-start; overflow-x: auto; scrollbar-width: none; } .nav-i { flex: 0 0 auto; min-width: 58px; padding: 8px 4px; } .nav-i span { white-space: nowrap; } }
+
+/* Make my own broker */
+.broker { display: flex; flex-direction: column; gap: 18px; }
+.bstep { border-top: 1px solid var(--line); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.bstep h4 { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 15px; }
+.bstep h4 .num { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; border: 1px solid var(--line2, var(--line)); color: var(--c1, var(--ink2)); }
+.cmdwrap { position: relative; }
+.cmd { margin: 0; padding: 12px 70px 12px 14px; border-radius: 10px; background: rgba(0, 0, 0, .35); border: 1px solid var(--line); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+.cmdwrap .btn { position: absolute; top: 8px; right: 8px; }
+.broker details summary { cursor: pointer; color: var(--ink2); }
+.broker details[open] summary { margin-bottom: 8px; }
+.offscreen { position: fixed; left: -9999px; top: 0; opacity: 0; }
+.broker [hidden] { display: none; }
