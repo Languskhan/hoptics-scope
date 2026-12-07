@@ -347,3 +347,14 @@ button { cursor: pointer; }
 .dm-pkt.guess .dm-trail { stroke-dasharray: 2 6; opacity: .3; } .dm-pkt.guess .dm-wave { opacity: .75; }
 .dmap-chip span:last-child { font-size: 11px; color: var(--ink3); max-width: 240px; }
 @media (max-width: 760px) { .abanner { bottom: 84px; right: 12px; width: calc(100vw - 24px); } .dmap { height: 480px; } .dmap-chip { max-width: calc(100% - 84px); } .dmap-chip span:last-child { display: none; } .nav-i span { font-size: 9.5px; } }
+
+/* Hoptics Network */
+.mini-stats.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.mini-stats.five .mini b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.prow.nrow2 { grid-template-columns: 1fr 140px 70px; }
+.prow.nrow3 { grid-template-columns: 90px 120px 70px 1fr 90px; }
+.prow.nrow4 { grid-template-columns: 1fr 130px 60px 90px; }
+.ptable.scroll { max-height: 420px; overflow-y: auto; }
+.form.one { grid-template-columns: 1fr; margin: 12px 0; }
+@media (max-width: 760px) { .mini-stats.five { grid-template-columns: repeat(2, minmax(0, 1fr)); } .prow.nrow3 { grid-template-columns: 96px minmax(0, 1fr) 76px; gap: 8px; } .prow.nrow3 > span:nth-child(1), .prow.nrow3 > span:nth-child(3) { display: none; } .prow.nrow4 { grid-template-columns: minmax(0, 1fr) 118px 60px; gap: 8px; } .prow.nrow4 > span:nth-child(3) { display: none; } }
+@media (max-width: 760px) { .nav { justify-content: flex-start; overflow-x: auto; scrollbar-width: none; } .nav-i { flex: 0 0 auto; min-width: 58px; padding: 8px 4px; } .nav-i span { white-space: nowrap; } }

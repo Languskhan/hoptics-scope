@@ -20,6 +20,17 @@ API = {
  "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "duplicate", "count": 15000}, {"reason": "hop_limit", "count": 2100}, {"reason": "score_threshold", "count": 900}]}},
  "/api/companion/": {"success": True, "data": [{"companion_name": "Open hop Companion rptr", "node_name": "Bluffs G3 Companion", "is_running": True, "contacts_count": 243, "channels_count": 14, "offline_queue_size": 0}]},
 }
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import hoptics_scope_net as hn
+NETCFG = hn.net_config({"net_source": "corescope", "net_mine": ["A1B2C3D4E5F6", "0BADC0FFEE00"], "mqtt_pass": "x"})
+_col = hn.Collector(NETCFG["net_mine"]); _col.status("live")
+OBS = [("A1B2C3D4E5F6", "BLUFFS HOPTICS RC32"), ("C0FFEE123456", "Folsom Ridge Obs"), ("D00D00D00D00", "Auburn W6EK Obs"), ("1234567890AB", "Rocklin MQTT"), ("FACEFACE0001", "Elk Grove Obs"), ("BEEF00112233", "Davis Hilltop")]
+for k in range(400):
+    d = hn.decode(bytes([random.choice([0x11, 0x15, 0x15, 0x09, 0x0e, 0x22]), 0x40 | random.randint(0, 5)]) + bytes(random.getrandbits(8) for _ in range(12 + k % 7)))
+    if not d: continue
+    for o in random.sample(OBS, random.randint(1, 4)):
+        _col.add(dict(d, obs=o[0], name=o[1], snr=round(random.uniform(-12, 11), 1), rssi=random.randint(-120, -70)))
+NETSNAP = _col.snapshot(NETCFG); NETSNAP["recent"][0]["hash"] = "%016X" % 7
 class H(SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
     def j(self, o): b = json.dumps(o).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(b)
@@ -27,9 +38,10 @@ class H(SimpleHTTPRequestHandler):
         p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
         hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
         if p in API: return self.j(API[p])
-        if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': {'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]}}})
+        if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': {'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]}}})
+        if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine']}}})
         if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
-        if p == '/api/recent_packets': return self.j([pkt(i) for i in range(120)])
+        if p == '/api/recent_packets': return self.j([dict(pkt(i), packet_hash=NETSNAP['recent'][i]['hash'].lower()) if i < 12 else pkt(i) for i in range(120)])
         if p == '/api/metrics_graph_data': return self.j({"success": True, "data": series(hrs)})
         if p == '/api/noise_floor_history': return self.j({"success": True, "data": {"history": [{"timestamp": now - hrs * 3600 + i * hrs * 36, "noise_floor_dbm": -112 + 3 * math.sin(i / 8) + random.random()} for i in range(100)]}})
         if p == '/api/noise_floor_stats': return self.j({"success": True, "data": {"stats": {"measurement_count": 900, "avg_noise_floor": -111.4, "min_noise_floor": -115.2, "max_noise_floor": -106.9}}})
@@ -42,5 +54,5 @@ class H(SimpleHTTPRequestHandler):
         self.send_response(404); self.end_headers()
 class H2(H):
     def do_POST(self):
-        n = int(self.headers.get('Content-Length') or 0); self.rfile.read(min(n, 65536)); self.j({'success': True})
+        n = int(self.headers.get('Content-Length') or 0); b = self.rfile.read(min(n, 65536)); print('POST', self.path, b.decode()[:400], flush=True); self.j({'success': True})
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 8765), H2).serve_forever()
