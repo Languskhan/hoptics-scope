@@ -324,7 +324,7 @@ views.settings = (root) => {
     opt('motion', 'Animations', [[true, 'On'], [false, 'Reduced']]),
     opt('tiles', 'Street map on the Doppler map', [[false, 'Off (private)'], [true, 'On']]),
     h('p', { class: 'fine', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet.' }),
-    h('p', { class: 'fine', text: 'Hoptics Scope v0.4.0 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
+    h('p', { class: 'fine', text: 'Hoptics Scope v0.4.1 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
 };
 
 

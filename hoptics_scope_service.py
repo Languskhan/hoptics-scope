@@ -20,7 +20,7 @@ import urllib.request
 
 import hoptics_scope_net as net
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024

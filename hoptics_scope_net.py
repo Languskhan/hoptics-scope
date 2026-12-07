@@ -276,6 +276,13 @@ def _read_exact(sock, n):
     return bytes(buf)
 
 
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"   # RFC 6455, section 1.3
+
+
+def accept_for(key):
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+
+
 class WebSocket:
     """A minimal RFC 6455 client: text/binary messages in, pings answered."""
 
@@ -319,10 +326,10 @@ class WebSocket:
                     raise NetError("refused a redirect from wss:// to plain ws://")
                 url = nxt
                 continue
-            want = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC11B87").encode()).digest()).decode()
+            want = accept_for(key)
             if code != "101" or hdrs.get("sec-websocket-accept") != want:
                 sock.close()
-                raise NetError(f"server answered HTTP {text(code, 3) or '?'}")
+                raise NetError(f"server answered HTTP {text(code, 3) or '?'}" if code != "101" else "the server's WebSocket handshake didn't check out")
             self.sock = sock
             return
         raise NetError("too many redirects")

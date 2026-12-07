@@ -48,6 +48,9 @@ assert "mqtt_pass" not in n.public_view(c) and n.public_view(c)["mqtt_pass_set"]
 assert n.net_config({"net_url": "scope.sacmesh.org"})["net_url"] == "wss://scope.sacmesh.org/ws"
 assert n.net_config({"net_url": "wss://user:pw@h/ws"})["net_url"] == "wss://scope.sacmesh.org/ws"
 
+# ---- the RFC 6455 handshake example (the fake server below must not be the only check)
+assert n.accept_for('dGhlIHNhbXBsZSBub25jZQ==') == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+
 # ---- collector
 col = n.Collector(["A1B2C3D4E5F6"])
 for k in range(300):
@@ -72,7 +75,7 @@ def handshake(conn, extra=b""):
     while b"\r\n\r\n" not in req:
         req += conn.recv(1024)
     key = [l.split(": ")[1] for l in req.decode().split("\r\n") if l.lower().startswith("sec-websocket-key")][0]
-    acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC11B87").encode()).digest())
+    acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
     conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + extra + b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n")
     return req
 
