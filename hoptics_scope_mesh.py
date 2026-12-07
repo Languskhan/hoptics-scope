@@ -32,7 +32,7 @@ import termios
 import threading
 import time
 
-MT_DEFAULTS = {"mt_mode": "off", "mt_host": "", "mt_port": 4403, "mt_serial": "", "mt_outbox": []}
+MT_DEFAULTS = {"mt_mode": "off", "mt_via": "node", "mt_host": "", "mt_port": 4403, "mt_serial": "", "mt_outbox": []}
 
 BROADCAST = 0xFFFFFFFF
 START = b"\x94\xc3"
@@ -279,6 +279,8 @@ def mt_config(raw):
     raw = raw if isinstance(raw, dict) else {}
     if raw.get("mt_mode") in ("off", "tcp", "serial"):
         c["mt_mode"] = raw["mt_mode"]
+    if raw.get("mt_via") in ("node", "pc"):          # pc: the node is on a computer running Hoptics Link
+        c["mt_via"] = raw["mt_via"]
     host = clean(raw.get("mt_host"), 120).lower().strip("[]")
     if host and HOST.fullmatch(host):
         c["mt_host"] = host
@@ -325,7 +327,7 @@ def outbox(items):
 
 
 def public_view(c):
-    return {k: c[k] for k in ("mt_mode", "mt_host", "mt_port", "mt_serial")}
+    return {k: c[k] for k in ("mt_mode", "mt_via", "mt_host", "mt_port", "mt_serial")}
 
 
 # ---------------------------------------------------------------- USB ports
@@ -381,7 +383,7 @@ class LinkError(Exception):
 
 
 class TcpLink:
-    def __init__(self, host, port):
+    def __init__(self, host, port, pc=False):
         if not is_local(host):
             raise LinkError("Scope only connects to Meshtastic nodes on your own network")
         try:
@@ -398,13 +400,15 @@ class TcpLink:
             s.connect(addr)
         except ConnectionRefusedError:
             s.close()
-            raise LinkError(f"{host}:{port} refused the connection (is the node's Wi-Fi on, and is another app connected to it?)")
+            raise LinkError(f"{host}:{port} refused the connection (is Hoptics Link running on that computer, on port {port}?)" if pc
+                            else f"{host}:{port} refused the connection (is the node's Wi-Fi on, and is another app connected to it?)")
         except OSError:
             s.close()
-            raise LinkError(f"no answer from {host}:{port} (is the node on and on the same Wi-Fi?)")
+            raise LinkError(f"no answer from {host}:{port} (is that computer on, Hoptics Link running, and its firewall letting port {port} in?)" if pc
+                            else f"no answer from {host}:{port} (is the node on and on the same Wi-Fi?)")
         s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         s.setblocking(False)
-        self.s, self.label = s, f"{host}:{port}"
+        self.s, self.label, self.pc = s, f"{host}:{port}", pc
 
     def read(self, timeout):
         r, _, _ = select.select([self.s], [], [], timeout)
@@ -417,7 +421,7 @@ class TcpLink:
         except OSError:
             raise LinkError("the Wi-Fi link dropped")
         if not d:
-            raise LinkError("the node closed the Wi-Fi link (another app may have connected)")
+            raise LinkError("Hoptics Link closed the connection (was it stopped?)" if self.pc else "the node closed the Wi-Fi link (another app may have connected)")
         return d
 
     def write(self, b):
@@ -649,8 +653,8 @@ class Mesh:
         c = self.cfg
         if c["mt_mode"] == "tcp":
             if not c["mt_host"]:
-                raise LinkError("enter the node's Wi-Fi address in Scope > Meshtastic")
-            self.link = TcpLink(c["mt_host"], c["mt_port"])
+                raise LinkError("enter the address in Scope > Meshtastic")
+            self.link = TcpLink(c["mt_host"], c["mt_port"], pc=c["mt_via"] == "pc")
         else:
             if not c["mt_serial"]:
                 raise LinkError("pick the node's USB port in Scope > Meshtastic")
@@ -668,7 +672,8 @@ class Mesh:
                     self._frame(fr)
             now = time.time()
             if not self.got_config and now - t0 > HANDSHAKE_WAIT:
-                raise LinkError("the node didn't answer (is it a Meshtastic node? Try unplugging it and plugging it back in)")
+                raise LinkError("the node didn't answer (is it plugged into that computer, and is Hoptics Link showing \"Node found\"?)" if c["mt_mode"] == "tcp" and c["mt_via"] == "pc"
+                                else "the node didn't answer (is it a Meshtastic node? Try unplugging it and plugging it back in)")
             if self.got_config:
                 if now - last_beat > HEARTBEAT:
                     self.link.write(to_radio_heartbeat())

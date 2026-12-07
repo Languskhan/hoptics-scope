@@ -473,3 +473,5 @@ html.compact .card, html.compact .w-card { padding: 14px 16px; } html.compact .t
   .mini-map .dmap { height: 300px; }
   .conv-select { max-width: none; }
 }
+.howto { margin: 4px 0 12px; padding-left: 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; }
+.howto code { font-family: var(--m); font-size: 12px; padding: 1px 6px; border-radius: 6px; background: rgba(150, 185, 230, .10); border: 1px solid var(--line); word-break: break-all; }
