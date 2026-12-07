@@ -324,7 +324,7 @@ views.settings = (root) => {
     opt('motion', 'Animations', [[true, 'On'], [false, 'Reduced']]),
     opt('tiles', 'Street map on the Doppler map', [[false, 'Off (private)'], [true, 'On']]),
     h('p', { class: 'fine', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet.' }),
-    h('p', { class: 'fine', text: 'Hoptics Scope v0.5.0 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
+    h('p', { class: 'fine', text: 'Hoptics Scope v0.5.1 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
 };
 
 
@@ -451,7 +451,7 @@ function render() {
   clear(main);
   const root = h('div', { class: `view v-${current}` });
   main.append(root);
-  cleanup = current === 'chat' ? chatView(root, { drawer }) : current === 'network' ? networkView(root, { drawer, closeDrawer }) : views[current](root) || null;
+  cleanup = current === 'chat' ? chatView(root, { drawer }) : current === 'network' ? networkView(root, { drawer, home: () => state.stats?.config?.repeater }) : views[current](root) || null;
 }
 function setLive(s) {
   clear(liveDot).append(h('i', { class: 'dot' }), { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', 'signed-out': 'Signed out', idle: 'Idle' }[s] || s);

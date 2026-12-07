@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "hoptics.scope",
   "name": "Hoptics Scope",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Hoptics Scope: a command deck for your openHop repeater. Doppler map, live traffic, companion chat with Message Detective, a weather/earthquake alerts desk you send from by hand, and Hoptics Network (your region's observers, read-only), with a guided setup for your own MQTT broker. Opens no network port.",
   "ui": {
     "type": "application",
@@ -31,7 +31,8 @@
       "mqtt_user": "",
       "mqtt_pass": "",
       "mqtt_topic": "meshcore/+/+/packets",
-      "net_mine": []
+      "net_mine": [],
+      "net_regions": []
     }
   }
 }

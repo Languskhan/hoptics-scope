@@ -1,5 +1,5 @@
 // Hoptics Network: what your region's observers hear (CoreScope feed or an MQTT broker), from the Scope service.
-import { h, clear, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, linkQuality, saveConfig } from './core.js';
+import { h, clear, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, dist, linkQuality, saveConfig } from './core.js';
 import { spark } from './charts.js';
 import { brokerDrawer } from './broker.js';
 
@@ -23,10 +23,11 @@ const srcText = (st) => (st?.net_source === 'mqtt' ? `MQTT · ${st.mqtt_host}` :
 const hostOf = (u) => { try { return new URL(u).host; } catch { return String(u || ''); } };
 const nameOf = (n, id) => (n.observers || []).find((o) => o.id === id)?.name || id;
 
-export function networkView(root, { drawer, closeDrawer }) {
+export function networkView(root, { drawer, home }) {
   const body = h('div', { class: 'cards' }, h('div', { class: 'skel span2' }));
   root.append(body);
   let open = null;   // which drawer is showing, so a refresh can redraw it
+  let picked = null; // region codes ticked on the page but not saved yet (null = as saved)
 
   function obsDrawer(o) {
     open = { kind: 'obs', id: o.id };
@@ -42,7 +43,7 @@ export function networkView(root, { drawer, closeDrawer }) {
     } }, icon('shield'), o.mine ? 'Not one of mine' : 'Mark as one of my boards');
     drawer(o.name || o.id, h('div', null,
       h('div', { class: `verdict t-${lq.tone}` }, h('b', { text: `${num(o.n)} reports · average SNR ${num(o.snr_avg, 1)} dB` }), h('p', { text: `Last heard ${ago(o.last)}. ${o.mine ? 'One of your boards.' : ''}` })),
-      h('dl', { class: 'kv' }, [['Observer key', o.id], ['Last SNR', o.snr == null ? '—' : `${num(o.snr, 1)} dB`], ['Last RSSI', o.rssi == null ? '—' : `${num(o.rssi)} dBm`], ['First seen', clock(o.first)], ['Last seen', clock(o.last)]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: 'mono', text: v })])),
+      h('dl', { class: 'kv' }, [['Observer key', o.id], ['Region', o.region === '?' ? 'Unknown' : o.region], ['Last SNR', o.snr == null ? '—' : `${num(o.snr, 1)} dB`], ['Last RSSI', o.rssi == null ? '—' : `${num(o.rssi)} dBm`], ['First seen', clock(o.first)], ['Last seen', clock(o.last)]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: 'mono', text: v })])),
       h('div', { class: 'sub' }, h('h4', { text: `Recent packets it heard · ${pk.length}` }), pk.length ? h('div', { class: 'ptable' }, pk.slice(0, 20).map((r) => pktRow(r, heardHere()))) : h('p', { class: 'fine', text: 'None of the last 60 packets.' })),
       h('div', { class: 'row gap' }, toggle), msg));
   }
@@ -112,6 +113,7 @@ export function networkView(root, { drawer, closeDrawer }) {
       if (src === 'corescope') {
         if (!/^wss?:\/\/[\w.-]+(:\d{1,5})?(\/[\w./~-]*)?$/i.test(url.value.trim())) { msg.textContent = 'Enter a wss:// address, like wss://scope.sacmesh.org/ws'; return; }
         patch.net_url = url.value.trim();
+        if (/scope\.sacmesh\.org/i.test(patch.net_url) && !(st.net_regions || []).length) patch.net_regions = ['SMF'];
       }
       if (src === 'mqtt') {
         const p = parseInt(port.value, 10);
@@ -154,6 +156,7 @@ export function networkView(root, { drawer, closeDrawer }) {
     ...(pm.length > 1 ? [spark(pm, { w: 600, h: 40 })] : []),
     h('p', { class: 'fine', text: `${n.state === 'live' && n.since ? `Connected ${ago(n.since)}. ` : ''}${num(n.reports)} reports so far${n.skipped ? `, ${num(n.skipped)} skipped in busy bursts` : ''}.` }));
 
+    const regCard = regionsCard(n, st);
     const mine = n.observers.filter((o) => o.mine);
     const mineCard = h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'My Hoptics boards' }), h('span', { class: 'muted', text: `${mine.length} heard` })),
       (st.net_mine || []).length
@@ -163,7 +166,38 @@ export function networkView(root, { drawer, closeDrawer }) {
       n.observers.length ? h('div', { class: 'ptable scroll' }, n.observers.slice(0, 80).map(obsRow)) : h('div', { class: 'empty', text: 'Waiting for the first report…' }));
     const pktCard = h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'Latest packets across the region' }), h('span', { class: 'muted', text: 'Tap one to see who heard it' })),
       rec.length ? h('div', { class: 'ptable' }, rec.slice(0, 40).map((r) => pktRow(r, here))) : h('div', { class: 'empty', text: 'Waiting for packets…' }));
-    clear(body).append(head, mineCard, obsCard, pktCard);
+    clear(body).append(head, regCard, mineCard, obsCard, pktCard);
+  }
+
+  function regionsCard(n, st) {
+    const saved = st.net_regions || [];
+    const on = new Set(picked ?? saved);
+    const me = home?.();
+    const km = (r) => (me?.latitude != null && r.lat != null ? kmBetween(me.latitude, me.longitude, r.lat, r.lon) : null);
+    const regs = (n.regions || []).map((r) => ({ ...r, km: km(r) }))
+      .sort((a, b) => (a.km ?? 1e9) - (b.km ?? 1e9) || b.observers - a.observers);
+    const changed = picked && (picked.length !== saved.length || picked.some((c) => !saved.includes(c)));
+    const msg = h('p', { class: 'fine' });
+    const set = (codes) => { picked = [...codes].sort(); draw(); };
+    const near = regs.filter((r) => r.km != null);
+    const chip = (r) => h('button', { type: 'button', class: `rchip${on.size === 0 || on.has(r.code) ? ' on' : ''}`, 'aria-pressed': String(on.size === 0 || on.has(r.code)),
+      title: r.name, onclick: () => { const nx = new Set(on.size === 0 ? regs.map((x) => x.code) : on); if (nx.has(r.code)) nx.delete(r.code); else nx.add(r.code); set(nx.size === regs.length ? [] : nx); } },
+      h('b', { text: r.code === '?' ? 'Unknown' : r.code }), r.name && r.name !== r.code && r.code !== '?' ? h('span', { text: r.name }) : null,
+      h('small', { text: [r.observers ? `${r.observers} obs` : '', r.km != null ? dist(r.km) : ''].filter(Boolean).join(' · ') }));
+    const save = async () => {
+      msg.textContent = 'Saving…';
+      try { await saveConfig({ net_regions: picked || [] }); picked = null; msg.textContent = 'Saved. The service restarts with the new regions in a few seconds.'; setTimeout(refresh, 6000); }
+      catch (e) { msg.textContent = `Could not save: ${e.message}`; }
+    };
+    return h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'Regions' }),
+      h('span', { class: 'muted', text: on.size ? `${on.size} of ${regs.length} on` : `All ${regs.length} on` })),
+    regs.length ? h('div', { class: 'rchips' }, regs.map(chip)) : h('p', { class: 'fine', text: n.directory_error ? `Region list unavailable: ${n.directory_error}` : 'Regions appear once the feed has reported.' }),
+    h('div', { class: 'row gap' },
+      near.length ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => set([near[0].code]), text: `Only nearest (${near[0].code})` }) : null,
+      near.length ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => set(near.filter((r) => r.km <= NEAR_KM).map((r) => r.code)), text: `Nearby (within ${dist(NEAR_KM)})` }) : null,
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => set([]), text: 'All regions' }),
+      changed ? h('button', { class: 'btn primary sm', type: 'button', onclick: save, text: 'Save regions' }) : null),
+    h('p', { class: 'fine', text: `${saved.length ? `Showing ${saved.join(', ')} only` : 'Showing every region'}.${n.filtered ? ` ${num(n.filtered)} reports from other regions left out.` : ''} Distances are from your repeater.` }), msg);
   }
 
   function obsRow(o) {
@@ -186,4 +220,6 @@ export function networkView(root, { drawer, closeDrawer }) {
   return () => clearInterval(t);
 }
 
+const NEAR_KM = 161;   // 100 miles
+function kmBetween(a, b, c, d) { const R = 6371, r = Math.PI / 180, x = (d - b) * r * Math.cos(((a + c) * r) / 2), y = (c - a) * r; return R * Math.sqrt(x * x + y * y); }
 const stat = (l, v) => h('div', { class: 'mini' }, h('span', { text: l }), h('b', { text: v }));
