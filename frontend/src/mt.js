@@ -128,10 +128,10 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
       clear(seg).append(...[['off', 'Off'], ['tcp', 'Wi-Fi'], ['serial', 'USB']].map(([v, l]) => h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => { mode = v; formDirty = true; paint(); } }, v === 'tcp' ? icon('wifi', 14) : v === 'serial' ? icon('usb', 14) : null, l)));
       const ports = m?.serial_ports || [];
       clear(fieldsBox).append(...(mode === 'tcp' ? [
-        h('p', { class: 'fine', text: 'For a node with Wi-Fi turned on (in the Meshtastic app: Network, Wi-Fi). It must be on the same network as this repeater. Over Wi-Fi a node takes one app at a time: while Scope is connected, the phone app should use Bluetooth.' }),
+        h('p', { class: 'fine', text: 'For an ESP32 node (Heltec, T-Deck, Station G2 and similar) with Wi-Fi turned on in the Meshtastic app (Network, Wi-Fi). It can sit anywhere on the same network as this repeater, and every phone, tablet or computer that opens Scope sees it. Turning on Wi-Fi turns off the node\'s Bluetooth, and over Wi-Fi it talks to one app at a time, so while Scope is connected the Meshtastic phone app can\'t connect to this node. nRF52 nodes (RAK, T-Echo, T1000-E) have no Wi-Fi: use USB.' }),
         h('div', { class: 'form' }, h('label', null, "Node's address", host), h('label', null, 'Port (usually 4403)', port))]
         : mode === 'serial' ? [
-          h('p', { class: 'fine', text: 'Plug the node into one of the Pi\'s USB ports with a data cable, then pick it here. The phone app can still use the node over Bluetooth.' }),
+          h('p', { class: 'fine', text: 'Plug the node into one of the Pi\'s USB ports with a data cable, then pick it here. Works with any Meshtastic node, and the phone app can still use the node over Bluetooth.' }),
           ports.length ? h('div', { class: 'portlist' }, ports.map((p) => h('button', { type: 'button', class: `portrow${dev === p.path || dev === p.dev ? ' on' : ''}`, disabled: p.busy && dev !== p.path && dev !== p.dev, onclick: () => { dev = p.path; formDirty = true; paint(); } },
             icon('usb', 16), h('span', null, h('b', { text: p.name }), h('small', { class: 'mono', text: p.dev })), p.busy ? h('span', { class: 'pill warn sm', text: `in use by ${p.by}` }) : null)))
             : h('div', { class: 'empty', text: 'No USB serial devices found on the Pi. Plug the node in; this list refreshes about every 30 seconds.' }),
