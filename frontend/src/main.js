@@ -183,7 +183,7 @@ const W = {
         ring(me.bat > 100 ? 1 : (me.bat || 0) / 100, { label: me.bat > 100 ? 'USB' : `${num(me.bat)}%`, sub: 'Battery', tone: me.bat < 20 ? 'bad' : 'good', size: 92 }),
         ring(Math.min(1, (me.cu || 0) / 50), { label: `${num(me.cu, 1)}%`, sub: 'Channel use', tone: 'c1', size: 92 }),
         ring(Math.min(1, hour / 50), { label: num(hour), sub: 'Heard this hour', tone: 'c3', size: 92 }))
-        : h('div', { class: 'empty' }, h('p', { text: 'Connect a Meshtastic node over USB or Wi-Fi to see it here.' }), h('button', { class: 'btn sm', type: 'button', onclick: () => go('meshtastic'), text: 'Set up Meshtastic' }))));
+        : h('div', { class: 'empty' }, h('p', { text: 'Connect a Meshtastic node (on its Wi-Fi, your computer or the Pi) to see it here.' }), h('button', { class: 'btn sm', type: 'button', onclick: () => go('meshtastic'), text: 'Set up Meshtastic' }))));
     if (live) el.lastChild.classList.add('clickable-card'), el.lastChild.addEventListener('click', () => go('meshtastic'));
     return service.quick(true);
   } },

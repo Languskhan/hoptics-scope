@@ -1,4 +1,4 @@
-// Hoptics Scope — Meshtastic: the node on the Pi (Wi-Fi or USB), its mesh, and Meshtastic chat.
+// Hoptics Scope — Meshtastic: the node (its own Wi-Fi, a computer running Hoptics Link, or the Pi's USB), its mesh, and Meshtastic chat.
 // Data comes from the Scope service (runtime.json); messages go out through the plugin settings,
 // saved without a restart. Nothing here talks to the node directly.
 import { h, clear, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
@@ -113,7 +113,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
 
   function connectCard(m) {
     const st = m?.settings || {};
-    let mode = st.mt_mode || 'off';
+    let mode = st.mt_mode === 'tcp' && st.mt_via === 'pc' ? 'pc' : (st.mt_mode || 'off');
     const host = h('input', { class: 'search', value: st.mt_host || '', placeholder: 'e.g. 10.0.0.42 or mynode.local', maxlength: 120, autocomplete: 'off', 'aria-label': "Node's Wi-Fi address" });
     const port = h('input', { class: 'search', value: st.mt_port || 4403, inputmode: 'numeric', maxlength: 5, 'aria-label': 'Port' });
     let dev = st.mt_serial || '';
@@ -125,11 +125,21 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     port.addEventListener('input', () => { formDirty = true; });
     function paint() {
       saveBtn.textContent = mode === 'off' ? 'Save' : 'Save and connect';
-      clear(seg).append(...[['off', 'Off'], ['tcp', 'Wi-Fi'], ['serial', 'USB']].map(([v, l]) => h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => { mode = v; formDirty = true; paint(); } }, v === 'tcp' ? icon('wifi', 14) : v === 'serial' ? icon('usb', 14) : null, l)));
+      clear(seg).append(...[['off', 'Off', null], ['tcp', 'Node Wi-Fi', 'wifi'], ['pc', 'My computer', 'laptop'], ['serial', 'Pi USB', 'usb']].map(([v, l, ic]) => h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => { mode = v; formDirty = true; paint(); } }, ic ? icon(ic, 14) : null, l)));
+      host.placeholder = mode === 'pc' ? "your computer's address, e.g. 10.0.0.23" : 'e.g. 10.0.0.42 or mynode.local';
+      host.setAttribute('aria-label', mode === 'pc' ? "Computer's address" : "Node's Wi-Fi address");
       const ports = m?.serial_ports || [];
       clear(fieldsBox).append(...(mode === 'tcp' ? [
         h('p', { class: 'fine', text: 'For an ESP32 node (Heltec, T-Deck, Station G2 and similar) with Wi-Fi turned on in the Meshtastic app (Network, Wi-Fi). It can sit anywhere on the same network as this repeater, and every phone, tablet or computer that opens Scope sees it. Turning on Wi-Fi turns off the node\'s Bluetooth, and over Wi-Fi it talks to one app at a time, so while Scope is connected the Meshtastic phone app can\'t connect to this node. nRF52 nodes (RAK, T-Echo, T1000-E) have no Wi-Fi: use USB.' }),
         h('div', { class: 'form' }, h('label', null, "Node's address", host), h('label', null, 'Port (usually 4403)', port))]
+        : mode === 'pc' ? [
+          h('p', { class: 'fine', text: 'For a node plugged into a computer (Windows, Mac, Linux, or a Linux handheld like the Cardputer Zero) instead of the Pi. Works with any Meshtastic node, nRF52 included. A small program on that computer, Hoptics Link, passes the node\'s data to Scope over your network, and every phone, tablet or computer that opens Scope sees it. The computer has to stay on with Hoptics Link running. Phones and tablets can\'t share a plugged-in node this way.' }),
+          h('ol', { class: 'howto fine' },
+            h('li', null, 'Get Hoptics Link and set it up: ', h('a', { class: 'linkish', href: 'https://github.com/Languskhan/hoptics-scope#hoptics-link-a-node-plugged-into-your-computer', target: '_blank', rel: 'noopener noreferrer', text: 'how-to on GitHub' }), '.'),
+            h('li', { text: `Plug the node into the computer with a data cable and close the Meshtastic app or anything else using it.` }),
+            h('li', null, 'Run ', h('code', { text: `python hoptics_link.py --allow ${location.hostname || 'this-repeater'}` }), ` (${location.hostname ? "that's this repeater's address" : "your repeater's address"}).`),
+            h('li', { text: "Enter that computer's address below, then Save and connect." })),
+          h('div', { class: 'form' }, h('label', null, "Computer's address", host), h('label', null, 'Port (usually 4403)', port))]
         : mode === 'serial' ? [
           h('p', { class: 'fine', text: 'Plug the node into one of the Pi\'s USB ports with a data cable, then pick it here. Works with any Meshtastic node, and the phone app can still use the node over Bluetooth.' }),
           ports.length ? h('div', { class: 'portlist' }, ports.map((p) => h('button', { type: 'button', class: `portrow${dev === p.path || dev === p.dev ? ' on' : ''}`, disabled: p.busy && dev !== p.path && dev !== p.dev, onclick: () => { dev = p.path; formDirty = true; paint(); } },
@@ -140,11 +150,11 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     }
     paint();
     const save = async () => {
-      const patch = { mt_mode: mode };
-      if (mode === 'tcp') {
+      const patch = { mt_mode: mode === 'pc' ? 'tcp' : mode, mt_via: mode === 'pc' ? 'pc' : 'node' };
+      if (mode === 'tcp' || mode === 'pc') {
         const p = parseInt(port.value, 10);
         const hv = host.value.trim().toLowerCase();
-        if (!/^[a-z0-9.:-]{1,120}$/.test(hv) || !(p > 0 && p < 65536)) { msg.textContent = "Enter the node's address on your network and a port from 1 to 65535."; return; }
+        if (!/^[a-z0-9.:-]{1,120}$/.test(hv) || !(p > 0 && p < 65536)) { msg.textContent = `Enter the ${mode === 'pc' ? 'computer' : 'node'}'s address on your network and a port from 1 to 65535.`; return; }
         Object.assign(patch, { mt_host: hv, mt_port: p });
       }
       if (mode === 'serial') {
@@ -160,7 +170,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
       h('div', { class: 'setting' }, h('span', { text: 'How it connects' }), seg), fieldsBox,
       h('div', { class: 'row gap' }, saveBtn, m && m.settings?.mt_mode !== 'off' && editing ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { editing = false; formDirty = false; draw(); }, text: 'Cancel' }) : null),
       msg,
-      h('ul', { class: 'checks' }, ['Scope only sends the text messages you send from its chat: no settings changes, no admin commands', 'Wi-Fi nodes must be on your own network; nothing is reached over the internet', 'Messages stay on the Pi (last 200), readable only by signed-in openHop users'].map((t) => h('li', { text: t }))));
+      h('ul', { class: 'checks' }, ['Scope only sends the text messages you send from its chat: no settings changes, no admin commands', 'Wi-Fi nodes and computers must be on your own network; nothing is reached over the internet', 'Messages stay on the Pi (last 200), readable only by signed-in openHop users'].map((t) => h('li', { text: t }))));
   }
 
   function draw() {
@@ -188,9 +198,9 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
           m.lora?.region ? h('span', { class: 'chip', text: `${m.lora.region} · ${m.lora.preset || '—'} · ${m.lora.hop || '?'} hops` }) : null,
           m.my.hoptics ? h('span', { class: 'chip c1', text: 'Hoptics MT' }) : null),
         h('div', { class: 'hero-stats' }, hs('Nodes known', num((m.nodes || []).length)), hs('Heard this hour', num(heardHour)), hs('Online (node says)', num(loc.online)), hs('Connected', ago(m.since).replace(' ago', ''))),
-        h('p', { class: 'hero-note' }, h('i', { class: 'dot t-good' }), ` Linked ${m.settings.mt_mode === 'tcp' ? `over Wi-Fi to ${m.settings.mt_host}` : `over USB (${m.settings.mt_serial.split('/').pop()})`}. `,
+        h('p', { class: 'hero-note' }, h('i', { class: 'dot t-good' }), ` Linked ${m.settings.mt_mode === 'tcp' ? (m.settings.mt_via === 'pc' ? `through Hoptics Link on ${m.settings.mt_host}` : `over Wi-Fi to ${m.settings.mt_host}`) : `over USB (${m.settings.mt_serial.split('/').pop()})`}. `,
           h('button', { class: 'linkish', type: 'button', onclick: () => { editing = true; draw(); }, text: 'Change' }),
-          m.settings.mt_mode === 'tcp' ? [' · ', h('a', { class: 'linkish', href: `https://${m.settings.mt_host}/`, target: '_blank', rel: 'noopener noreferrer', text: "Open the node's own web page" })] : null)),
+          m.settings.mt_mode === 'tcp' && m.settings.mt_via !== 'pc' ? [' · ', h('a', { class: 'linkish', href: `https://${m.settings.mt_host}/`, target: '_blank', rel: 'noopener noreferrer', text: "Open the node's own web page" })] : null)),
       h('div', { class: 'rings' },
         ring((me.bat > 100 ? 1 : (me.bat || 0) / 100), { label: me.bat > 100 ? 'USB' : `${num(me.bat)}%`, sub: me.v ? `Battery · ${num(me.v, 2)} V` : 'Battery', tone: me.bat != null && me.bat < 20 ? 'bad' : 'good', size: 104 }),
         ring(Math.min(1, (me.cu ?? loc.cu ?? 0) / 50), { label: `${num(me.cu ?? loc.cu, 1)}%`, sub: 'Channel use', tone: (me.cu ?? 0) > 25 ? 'warn' : 'c1', size: 104 }),
@@ -300,7 +310,7 @@ export function mtChatView(root, { drawer, compact = false }) {
     if (!m || m.settings?.mt_mode === 'off' || m.state !== 'live') {
       return root.append(h('div', { class: 'gate glass' }, h('div', { class: 'gate-ic mt' }, icon('meshtastic', 30)),
         h('h2', { text: !m || m.settings?.mt_mode === 'off' ? 'Connect a Meshtastic node' : m.state === 'connecting' ? 'Connecting to your Meshtastic node…' : 'Meshtastic node not connected' }),
-        h('p', { text: !m || m.settings?.mt_mode === 'off' ? 'Plug a Meshtastic node into the Pi, or point Scope at one on your Wi-Fi, to chat on Meshtastic here.' : m.error || 'Waiting for the node.' }),
+        h('p', { text: !m || m.settings?.mt_mode === 'off' ? 'Plug a Meshtastic node into the Pi or into your computer, or point Scope at one on your Wi-Fi, to chat on Meshtastic here.' : m.error || 'Waiting for the node.' }),
         h('a', { class: 'btn primary', href: '#/meshtastic', text: 'Open Meshtastic setup' })));
     }
     const { chans, dms } = convos(m);
