@@ -1,0 +1,281 @@
+// Hoptics Scope — companion chat over openHop's /ws/companion_frame, with Message Detective.
+import Connection from '../node_modules/@liamcottle/meshcore.js/src/connection/connection.js';
+import Constants from '../node_modules/@liamcottle/meshcore.js/src/constants.js';
+import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter } from './core.js';
+
+// Only these companion commands may leave the page. Key export/import, reboot,
+// radio/tx changes, CLI and raw data are refused here, whatever code asks.
+const ALLOWED = new Set([1, 2, 3, 4, 5, 7, 10, 13, 22, 31, 36, 56]);
+const MAX_TEXT = 160;          // MeshCore practical text limit
+const MAX_MSGS = 300;          // per conversation, in memory only
+const MAX_FRAME = 4096;
+
+class WsFrameConnection extends Connection {
+  constructor(url) {
+    super();
+    this.buf = new Uint8Array(0);
+    this.ws = new WebSocket(url);
+    this.ws.binaryType = 'arraybuffer';
+    this.ws.onopen = () => this.onConnected();
+    this.ws.onclose = (ev) => { this.closeCode = ev.code; this.closeReason = ev.reason; this.onDisconnected(); };
+    this.ws.onerror = () => {};
+    this.ws.onmessage = (ev) => { if (ev.data instanceof ArrayBuffer) this.onBytes(new Uint8Array(ev.data)); };
+  }
+  onBytes(chunk) {
+    const merged = new Uint8Array(this.buf.length + chunk.length);
+    merged.set(this.buf); merged.set(chunk, this.buf.length);
+    let b = merged;
+    while (b.length >= 3) {
+      const type = b[0];
+      if (type !== 0x3e && type !== 0x3c) { b = b.subarray(1); continue; }
+      const len = b[1] | (b[2] << 8);
+      if (!len || len > MAX_FRAME) { b = b.subarray(1); continue; }
+      if (b.length < 3 + len) break;
+      const frame = b.slice(3, 3 + len);
+      b = b.subarray(3 + len);
+      try { this.onFrameReceived(frame); } catch (e) { console.warn('frame', e); }
+    }
+    this.buf = b.length > 16384 ? new Uint8Array(0) : b.slice();
+  }
+  async sendToRadioFrame(data) {
+    const u8 = Uint8Array.from(data);
+    if (!ALLOWED.has(u8[0])) throw new Error(`Blocked companion command ${u8[0]}`);
+    if (this.ws.readyState !== 1) throw new Error('Companion link is not open');
+    const out = new Uint8Array(3 + u8.length);
+    out[0] = 0x3c; out[1] = u8.length & 0xff; out[2] = (u8.length >> 8) & 0xff; out.set(u8, 3);
+    this.ws.send(out);
+  }
+  async close() { try { this.ws.close(1000, 'bye'); } catch { /* ignore */ } }
+}
+
+// ---------- chat model ----------
+export const chat = (() => {
+  const bus = emitter();
+  const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map() };
+  let conn = null;
+  const key = { ch: (i) => `c:${i}`, dm: (pk) => `d:${pk}` };
+
+  function convo(k) { if (!s.convos.has(k)) s.convos.set(k, []); return s.convos.get(k); }
+  function add(k, m) {
+    const list = convo(k); list.push(m); if (list.length > MAX_MSGS) list.shift();
+    if (k !== s.active && !m.mine) s.unread.set(k, (s.unread.get(k) || 0) + 1);
+    bus.emit('change');
+  }
+  const set = (st, err = '') => { s.status = st; s.error = err; bus.emit('change'); };
+
+  async function loadCompanions() {
+    try { const list = await api('/api/companion/'); s.companions = Array.isArray(list) ? list : []; }
+    catch { s.companions = []; }
+    bus.emit('change');
+  }
+
+  async function connect(name) {
+    if (!token()) return set('error', 'Sign in to the openHop dashboard first.');
+    disconnect();
+    s.name = name; set('connecting');
+    const c = new WsFrameConnection(wsUrl('/ws/companion_frame', { token: token(), companion_name: name }));
+    conn = c;
+    c.on('connected', async () => {
+      try {
+        s.self = await c.getSelfInfo(5000).catch(() => null);
+        const chans = await c.getChannels();
+        s.channels = chans.filter((x) => x.name && x.name.trim()).map((x) => ({ idx: x.channelIdx, name: x.name.slice(0, 32) }));
+        await refreshContacts();
+        set('online');
+        if (!s.active && s.channels.length) s.active = key.ch(s.channels[0].idx);
+        drain();
+      } catch (e) { set('error', 'Connected, but the companion did not answer. Try again.'); }
+    });
+    c.on('disconnected', () => {
+      if (conn !== c) return;
+      const why = c.closeCode === 1008 ? (c.closeReason || 'refused') : '';
+      set(why ? 'error' : 'evicted', why === 'unauthorized' ? 'Your dashboard login expired. Sign in again.' : why ? `openHop refused the link: ${why}.` : '');
+    });
+    c.on(Constants.PushCodes.MsgWaiting, drain);
+    c.on(Constants.PushCodes.SendConfirmed, (p) => onAck(p));
+    c.on(Constants.PushCodes.Advert, () => refreshContacts().then(() => bus.emit('change')));
+  }
+  function disconnect() { if (conn) { const c = conn; conn = null; c.close(); } s.status = 'off'; bus.emit('change'); }
+
+  async function refreshContacts() {
+    if (!conn) return;
+    const list = await conn.getContacts();
+    s.contacts = list.map((c) => ({ pk: hex(c.publicKey), raw: c.publicKey, name: (c.advName || '').slice(0, 32) || hex(c.publicKey).slice(0, 8), type: c.type, outPathLen: c.outPathLen, last: c.lastAdvert }))
+      .sort((a, b) => (b.last || 0) - (a.last || 0));
+  }
+
+  let draining = false;
+  async function drain() {
+    if (!conn || draining) return; draining = true;
+    try {
+      for (let i = 0; i < 1000; i++) {
+        const m = await conn.syncNextMessage();
+        if (!m) break;
+        if (m.channelMessage) {
+          const cm = m.channelMessage, text = String(cm.text || '').slice(0, 400);
+          const cut = text.indexOf(': ');
+          add(key.ch(cm.channelIdx), { from: cut > 0 && cut < 40 ? text.slice(0, cut) : 'Unknown', text: cut > 0 && cut < 40 ? text.slice(cut + 2) : text, t: cm.senderTimestamp, hops: cm.pathLen === 255 ? 'direct' : cm.pathLen, snr: cm.snr });
+        } else if (m.contactMessage) {
+          const dm = m.contactMessage, pre = hex(dm.pubKeyPrefix);
+          const who = s.contacts.find((c) => c.pk.startsWith(pre));
+          add(key.dm(who ? who.pk : pre), { from: who ? who.name : pre, text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: dm.pathLen === 255 ? 'direct' : dm.pathLen, snr: dm.snr });
+        }
+      }
+    } catch { /* link dropped */ } finally { draining = false; }
+  }
+
+  // ---------- Message Detective ----------
+  const pending = [];   // sent messages waiting to be seen on air / acked
+  feed.on('packet', (p) => {
+    const now = Date.now() / 1000;
+    for (const m of pending) {
+      if (m.hash && p.packet_hash === m.hash && p.is_duplicate) {
+        m.repeats.push({ snr: p.snr, rssi: p.rssi, t: p.timestamp });
+        m.stage = m.stage === 'delivered' ? 'delivered' : 'repeated';
+        bus.emit('change');
+      } else if (!m.hash && p.transmitted && p.type === (m.kind === 'dm' ? 2 : 5) && p.timestamp >= m.t - 1 && p.timestamp - m.t < 8
+        && (p.payload_length == null || p.payload_length >= new TextEncoder().encode(m.text).length) && !pending.some((o) => o !== m && o.hash === p.packet_hash)) {
+        m.hash = p.packet_hash; m.airtime = p.airtime_ms; m.delay = p.tx_delay_ms; m.route = p.route;
+        if (m.stage === 'sent') m.stage = 'on-air';
+        bus.emit('change');
+      }
+    }
+    while (pending.length && now - pending[0].t > 300) pending.shift();
+  });
+  function onAck(p) {
+    const m = pending.find((x) => x.ack === p.ackCode);
+    if (!m) return;
+    m.stage = 'delivered'; m.rtt = p.roundTrip; clearTimeout(m.timer); bus.emit('change');
+  }
+
+  async function send(text) {
+    text = String(text || '').trim().slice(0, MAX_TEXT);
+    if (!text || !conn || !s.active) return;
+    const [kind, id] = [s.active[0] === 'c' ? 'ch' : 'dm', s.active.slice(2)];
+    const m = { mine: true, from: s.self?.name || 'Me', text, t: Date.now() / 1000, kind, stage: 'sending', repeats: [], target: id };
+    add(s.active, m);
+    pending.push(m);
+    try {
+      if (kind === 'ch') {
+        await conn.sendChannelTextMessage(Number(id), text);
+        m.stage = 'sent';
+      } else {
+        const c = s.contacts.find((x) => x.pk === id);
+        if (!c) throw new Error('Contact not found');
+        const r = await conn.sendTextMessage(c.raw, text);
+        m.stage = 'sent'; m.ack = r.expectedAckCrc; m.flood = r.result === 1;
+        m.timer = setTimeout(() => { if (m.stage !== 'delivered') { m.stage = 'unconfirmed'; bus.emit('change'); } }, Math.min(60000, (r.estTimeout || 15000) + 5000));
+      }
+    } catch (e) { m.stage = 'failed'; m.err = e.message || 'Send failed'; }
+    bus.emit('change');
+  }
+  async function retry(m, asFlood) {
+    if (!conn) return;
+    if (asFlood && m.kind === 'dm') { const c = s.contacts.find((x) => x.pk === m.target); if (c) await conn.resetPath(c.raw).catch(() => {}); }
+    await send(m.text);
+  }
+  function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
+
+  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, open, key };
+})();
+
+// Plain-language explanation for a sent message.
+export function explain(m) {
+  const n = m.repeats.length;
+  const best = n ? Math.max(...m.repeats.map((r) => r.snr ?? -99)) : null;
+  switch (m.stage) {
+    case 'sending': return { tone: 'mute', title: 'Sending', text: 'Handing the message to the companion.' };
+    case 'failed': return { tone: 'bad', title: 'Not sent', text: `${m.err || 'The companion refused it'}. Check the link and try again.` };
+    case 'sent': return { tone: 'mute', title: 'Queued', text: 'The companion accepted it. Waiting to hear it go out on the air.' };
+    case 'on-air': return { tone: 'c1', title: 'On the air', text: `Your repeater transmitted it${m.airtime ? ` (${Math.round(m.airtime)} ms of airtime)` : ''}. Listening for other repeaters passing it on.` };
+    case 'repeated': return { tone: 'good', title: `Heard ${n} repeat${n === 1 ? '' : 's'}`, text: `${n} other repeater${n === 1 ? '' : 's'} passed it on${best != null ? `; the strongest came back at ${best} dB SNR` : ''}. ${m.kind === 'ch' ? 'Channel messages have no delivery receipt, but it is spreading.' : 'Waiting for the delivery receipt.'}` };
+    case 'delivered': return { tone: 'good', title: 'Delivered', text: `The other radio confirmed it${m.rtt ? ` in ${(m.rtt / 1000).toFixed(1)} s` : ''}${n ? `, after ${n} repeat${n === 1 ? '' : 's'} were heard` : ''}.` };
+    case 'unconfirmed': return {
+      tone: 'warn', title: 'No receipt', text: n
+        ? 'Repeaters carried it, but no receipt came back. The other radio may be off or out of range, or its saved route is stale. Try again as flood to find a fresh route.'
+        : m.hash ? 'It went out, but no other repeater was heard passing it on. Nobody nearby may be listening right now, or your route is stale. Retry as flood.'
+          : 'No sign of it on the air and no receipt. The companion may be busy; try again.',
+    };
+    default: return { tone: 'mute', title: '', text: '' };
+  }
+}
+
+// ---------- view ----------
+export function chatView(root, { drawer }) {
+  let unsub = chat.on('change', render);
+  chat.loadCompanions();
+  const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message', 'aria-label': 'Message' });
+  const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
+  input.addEventListener('input', () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
+  function doSend() { const v = input.value; input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
+  let filter = '';
+
+  function render() {
+    const s = chat.s;
+    clear(root);
+    if (s.status !== 'online') return root.append(gate(s));
+    const search = h('input', { class: 'search', placeholder: 'Find a channel or contact', value: filter, 'aria-label': 'Search' });
+    search.addEventListener('input', () => { filter = search.value.toLowerCase(); const keep = search.selectionStart; render(); const el = root.querySelector('.search'); el?.focus(); el?.setSelectionRange(keep, keep); });
+    const f = (n) => !filter || n.toLowerCase().includes(filter);
+    const item = (k, label, sub, badge) => h('button', { class: `conv${s.active === k ? ' on' : ''}`, type: 'button', onclick: () => chat.open(k) },
+      h('span', { class: 'conv-av', text: label.replace(/[^\p{L}\p{N}#]/gu, '').slice(0, 2).toUpperCase() || '··' }),
+      h('span', { class: 'conv-t' }, h('b', { text: label }), h('small', { text: sub })),
+      badge ? h('span', { class: 'badge', text: badge }) : null);
+    const list = h('aside', { class: 'conv-list glass' }, search,
+      h('div', { class: 'conv-h', text: 'Channels' }),
+      s.channels.filter((c) => f(c.name)).map((c) => item(chat.key.ch(c.idx), c.name, lastText(chat.key.ch(c.idx)), s.unread.get(chat.key.ch(c.idx)))),
+      h('div', { class: 'conv-h', text: `Contacts · ${s.contacts.length}` }),
+      s.contacts.filter((c) => f(c.name)).slice(0, 200).map((c) => item(chat.key.dm(c.pk), c.name, c.outPathLen < 0 ? 'no route yet · flood' : c.outPathLen === 0 ? 'direct' : `${c.outPathLen} hop route`, s.unread.get(chat.key.dm(c.pk)))));
+    const msgs = s.convos.get(s.active) || [];
+    const title = s.active?.[0] === 'c' ? s.channels.find((c) => chat.key.ch(c.idx) === s.active)?.name : s.contacts.find((c) => chat.key.dm(c.pk) === s.active)?.name;
+    const thread = h('div', { class: 'thread' }, msgs.length ? msgs.map(bubble) : h('div', { class: 'empty big', text: 'No messages yet in this session. New ones appear here live.' }));
+    const pane = h('section', { class: 'conv-pane glass' },
+      h('header', { class: 'conv-top' }, h('b', { text: title || 'Pick a conversation' }), h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `Linked as ${s.self?.name || s.name}`),
+        h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
+      thread,
+      h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
+    root.append(h('div', { class: 'chat-grid' }, list, pane));
+    thread.scrollTop = thread.scrollHeight;
+  }
+  function lastText(k) { const l = chat.s.convos.get(k); return l?.length ? l.at(-1).text.slice(0, 40) : ''; }
+  function bubble(m) {
+    const ex = m.mine ? explain(m) : null;
+    return h('div', { class: `msg${m.mine ? ' mine' : ''}` },
+      !m.mine ? h('div', { class: 'msg-from', text: m.from }) : null,
+      h('div', { class: 'msg-b', text: m.text }),
+      h('div', { class: 'msg-meta' },
+        h('span', { text: clock(m.t) }),
+        m.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detective(m) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
+          : h('span', { text: `${m.hops === 'direct' ? 'direct' : m.hops != null ? `${m.hops} hop${m.hops === 1 ? '' : 's'}` : ''}${m.snr != null ? ` · ${m.snr} dB` : ''}` })));
+  }
+  function detective(m) {
+    const ex = explain(m);
+    const steps = [['Sent to companion', m.stage !== 'sending' && m.stage !== 'failed'], ['Heard on the air', !!m.hash], ['Repeated by others', m.repeats.length > 0], ['Receipt', m.stage === 'delivered']];
+    if (m.kind === 'ch') steps.pop();
+    drawer(`Message Detective`, h('div', null,
+      h('div', { class: `verdict t-${ex.tone}` }, h('b', { text: ex.title }), h('p', { text: ex.text })),
+      h('blockquote', { class: 'quote', text: m.text }),
+      h('ol', { class: 'steps' }, steps.map(([l, ok]) => h('li', { class: ok ? 'ok' : '' }, h('i'), h('span', { text: l })))),
+      h('dl', { class: 'kv' },
+        kv('Sent', clock(m.t)), kv('Kind', m.kind === 'ch' ? 'Channel' : 'Direct message'),
+        kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
+        kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—')),
+      m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,
+      (m.stage === 'unconfirmed' || m.stage === 'failed') ? h('div', { class: 'row gap' },
+        h('button', { class: 'btn', type: 'button', onclick: () => chat.retry(m, false) }, icon('retry'), 'Retry'),
+        m.kind === 'dm' ? h('button', { class: 'btn primary', type: 'button', onclick: () => chat.retry(m, true) }, icon('retry'), 'Retry as flood') : null) : null));
+  }
+  function gate(s) {
+    const sel = h('select', { class: 'select', 'aria-label': 'Companion' }, s.companions.map((c) => h('option', { value: c.companion_name, text: `${c.node_name || c.companion_name}${c.is_running ? '' : ' (stopped)'}` })));
+    const msg = { off: 'The companion link carries your chat. openHop lets one app hold it at a time, so connecting here will sign out the MeshCore app or another console using it.', connecting: 'Opening the companion link…', evicted: 'Another app took the companion link. That is normal when you open the MeshCore app or another console.', error: s.error }[s.status];
+    return h('div', { class: 'gate glass' }, h('div', { class: 'gate-ic' }, icon('link', 30)),
+      h('h2', { text: s.status === 'evicted' ? 'Link taken by another app' : 'Connect your companion' }), h('p', { text: msg }),
+      s.companions.length ? h('div', { class: 'row gap center' }, sel, h('button', { class: 'btn primary', type: 'button', disabled: s.status === 'connecting', onclick: () => chat.connect(sel.value), text: s.status === 'evicted' ? 'Take it back' : 'Connect' }))
+        : h('p', { class: 'muted', text: 'No companion found on this repeater. Add one in the openHop dashboard under Configuration → Companions.' }),
+      h('p', { class: 'fine' }, icon('shield', 14), ' Scope can only chat, read contacts and channels, advert and trace. It cannot export keys, reboot, or change radio settings.'));
+  }
+  const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];
+  render();
+  return () => unsub();
+}

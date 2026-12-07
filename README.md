@@ -1,0 +1,51 @@
+# Hoptics Scope
+
+A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeater) MeshCore repeater, in the Hoptics look. Made by Bluffs.
+
+- **Command Deck:** repeater health, traffic, noise floor, packet mix and drop reasons. Every tile opens a deeper view.
+- **Doppler map:** your neighbours on a zoomable map with a radar sweep. Live packets travel their real paths as LoRa chirps shaped by your radio settings (SF, bandwidth, coding rate).
+- **Live Traffic:** every packet with filters, and a plain-English story of what happened to it.
+- **Chat with Message Detective:** channels and DMs through your companion. Each sent message shows whether it went out, how many repeaters passed it on, and whether it was delivered, with Retry as flood.
+- **Alerts desk:** National Weather Service alerts and USGS earthquakes for your area. New alerts pop up ready to send to your alert channel. Nothing is ever sent automatically.
+
+## Install
+
+1. Download the latest `hoptics_scope-*.whl` from [Releases](../../releases).
+2. In the openHop dashboard: **System → Plugins → Install wheel**, pick the file.
+3. **Enable**, then **Start** (the alerts service). The repeater keeps running.
+4. Open `http://<your-repeater>:8000/plugins/hoptics.scope/`.
+5. **Alerts → Use repeater location → Save** to turn on alerts for your area.
+
+You must be signed in to the openHop dashboard; Scope uses the same login.
+
+## How to use it
+
+| Page | What you can do |
+| --- | --- |
+| Command Deck | Tap any tile, chart or bar for detail and time ranges (1h to 7d). Tap a packet type to filter Live Traffic. |
+| Live Traffic | Filter by type or outcome, search by hash, pause. Tap a packet for its story, path and raw bytes. |
+| Scope & Nodes | Scroll or pinch to zoom, drag to move, **FIT** to show everyone. Tap a node for link quality, distance and Message. Dotted trails are likely routes (a short hop code matched more than one repeater). |
+| Chat | **Connect** takes the companion link (the MeshCore app is signed out while Scope holds it). Tap the status on a sent message to open Message Detective. **Release link** gives it back. |
+| Alerts | Set area, radius, quake size and channel. **Send** posts the alert text to your alert channel; **Details** shows the full alert first. |
+| Settings | Miles or km, animations, and the street map (off by default; when on, map pictures load from OpenStreetMap). |
+
+## Security
+
+- The page loads nothing from the internet (strict content policy), except OpenStreetMap pictures if you turn the street map on.
+- The alerts service opens **no network port**. It writes its results where only signed-in openHop users can read them.
+- Mesh names and messages are always shown as plain text, never run as code.
+- Companion commands are allow-listed: Scope cannot export keys, reboot, or change radio settings.
+- The service uses only the Python standard library.
+
+Tip: in openHop, set your companion's `bind_address` to `127.0.0.1` so devices on your Wi-Fi can't reach its unauthenticated TCP port. Scope keeps working.
+
+## Build from source
+
+```
+cd frontend && npm install && node build.mjs && cd ..
+python3 -m build --wheel
+```
+
+## License
+
+MIT

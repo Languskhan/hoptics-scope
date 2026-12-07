@@ -1,0 +1,46 @@
+"""Local mock of the openHop API for visual testing. Fake data only."""
+import json, math, random, time, sys, os
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+ROOT = os.path.join(os.path.dirname(__file__), '..', 'share', 'openhop', 'plugins', 'hoptics.scope')
+now = time.time(); random.seed(4)
+LAT, LON = 38.68, -121.21
+def nb(i):
+    a, d = random.uniform(0, 6.28), random.uniform(0.02, 0.5)
+    return {"node_name": random.choice(["SMF Ridge", "Folsom Hill", "Auburn W6EK", "Citrus Hts", "Rocklin Tower", "Kesh-909", "OffGrid", "N6OIM Office", "Bigg", "RedBeard"]) + f" {i}", "is_repeater": i % 3 == 0, "route_type": 1, "contact_type": ["Repeater", "Companion", "Room"][i % 3], "latitude": LAT + d * math.cos(a), "longitude": LON + d * math.sin(a), "first_seen": now - 86400 * 9, "last_seen": now - random.randint(10, 9000), "rssi": random.randint(-120, -70), "snr": round(random.uniform(-14, 11), 1), "advert_count": random.randint(1, 90), "zero_hop": i % 4 == 0}
+def pkt(i):
+    t = random.choice([4, 5, 5, 2, 3, 8, 9, 0]);  tx = random.random() < .4
+    return {"timestamp": now - i * 7, "type": t, "route": random.choice([1, 1, 2, 0]), "rssi": random.randint(-118, -60), "snr": round(random.uniform(-12, 10), 1), "score": .8, "tx_delay_ms": 140, "airtime_ms": random.randint(80, 600), "transmitted": tx, "is_duplicate": (not tx) and random.random() < .5, "packet_hash": "%016x" % random.getrandbits(64), "drop_reason": None if tx else random.choice([None, "duplicate", "hop_limit"]), "src_hash": "%04x" % random.getrandbits(16), "dst_hash": "%04x" % random.getrandbits(16), "original_path": "a1b2c3", "forwarded_path": None, "path_hash_size": 1, "raw_packet": "%064x" % random.getrandbits(256), "payload_length": 40, "length": 52, "lbt_attempts": 1, "lbt_channel_busy": False}
+def series(h):
+    n = 61; ts = [now - h * 3600 + i * h * 3600 / (n - 1) for i in range(n)]
+    def s(name, typ, f): return {"name": name, "type": typ, "data": [[t, f(i)] for i, t in enumerate(ts)]}
+    return {"timestamps": ts, "series": [s("rx", "rx_count", lambda i: 20 + 8 * math.sin(i / 6) + random.random() * 5), s("tx", "tx_count", lambda i: 9 + 4 * math.sin(i / 5) + random.random() * 3), s("drop", "drop_count", lambda i: 6 + random.random() * 4), s("snr", "avg_snr", lambda i: 3 + math.sin(i / 9) * 2), s("rssi", "avg_rssi", lambda i: -96 + random.random() * 4), s("nc", "neighbor_count", lambda i: 230 + i // 10)]}
+API = {
+ "/api/stats": {"local_hash": "5e29d0b6", "rx_count": 48211, "forwarded_count": 20113, "dropped_count": 21007, "rx_per_hour": 1204, "forwarded_per_hour": 498, "uptime_seconds": 412000, "noise_floor_dbm": -111.5, "neighbors": {"%064x" % random.getrandbits(256): nb(i) for i in range(60)}, "config": {"node_name": "BLUFFS_G3_OH", "repeater": {"mode": "forward", "latitude": LAT, "longitude": LON, "max_flood_hops": 64}}},
+ "/api/hardware_stats": {"success": True, "data": {"cpu": {"usage_percent": 23, "count": 4, "frequency": 1000, "load_avg": {"1": .4, "5": .5, "15": .45}}, "memory": {"total": 4e8, "used": 2.1e8, "usage_percent": 52}, "disk": {"total": 3e10, "free": 2e10, "usage_percent": 33}, "network": {"bytes_sent": 1e9, "bytes_recv": 2e9}, "system": {"uptime": 500000, "os": "Linux", "kernel": "6.6.51", "arch": "aarch64"}, "temperatures": {"cpu_thermal": 48.2}}},
+ "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "duplicate", "count": 15000}, {"reason": "hop_limit", "count": 2100}, {"reason": "score_threshold", "count": 900}]}},
+ "/api/companion/": {"success": True, "data": [{"companion_name": "Open hop Companion rptr", "node_name": "Bluffs G3 Companion", "is_running": True, "contacts_count": 243, "channels_count": 14, "offline_queue_size": 0}]},
+}
+class H(SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def j(self, o): b = json.dumps(o).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
+        hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
+        if p in API: return self.j(API[p])
+        if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': {'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]}}})
+        if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
+        if p == '/api/recent_packets': return self.j([pkt(i) for i in range(120)])
+        if p == '/api/metrics_graph_data': return self.j({"success": True, "data": series(hrs)})
+        if p == '/api/noise_floor_history': return self.j({"success": True, "data": {"history": [{"timestamp": now - hrs * 3600 + i * hrs * 36, "noise_floor_dbm": -112 + 3 * math.sin(i / 8) + random.random()} for i in range(100)]}})
+        if p == '/api/noise_floor_stats': return self.j({"success": True, "data": {"stats": {"measurement_count": 900, "avg_noise_floor": -111.4, "min_noise_floor": -115.2, "max_noise_floor": -106.9}}})
+        if p.startswith('/plugins/hoptics.scope/'):
+            rel = p[len('/plugins/hoptics.scope/'):] or 'index.html'
+            f = os.path.join(ROOT, 'ui', rel)
+            if not os.path.isfile(f): f = os.path.join(ROOT, 'ui', 'index.html')
+            ct = {'js': 'text/javascript', 'css': 'text/css', 'svg': 'image/svg+xml', 'html': 'text/html'}[f.rsplit('.', 1)[1]]
+            self.send_response(200); self.send_header('Content-Type', ct); self.end_headers(); self.wfile.write(open(f, 'rb').read()); return
+        self.send_response(404); self.end_headers()
+class H2(H):
+    def do_POST(self):
+        n = int(self.headers.get('Content-Length') or 0); self.rfile.read(min(n, 65536)); self.j({'success': True})
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 8765), H2).serve_forever()

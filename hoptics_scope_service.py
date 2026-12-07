@@ -1,0 +1,188 @@
+"""Hoptics Scope background service (openHop plugin runtime).
+
+Fetches weather (NWS) and earthquake (USGS) alerts for the configured area and
+publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+users can read (GET /api/plugins/runtime). It opens no network port and never
+transmits on the mesh: sending an alert is always a manual button in Scope.
+
+Standard library only, so nothing extra is installed on the repeater.
+"""
+import json
+import math
+import os
+import re
+import signal
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+VERSION = "0.3.1"
+DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
+UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
+MAX_BYTES = 2 * 1024 * 1024
+MAX_ALERTS = 25
+DEFAULTS = {
+    "lat": None, "lon": None, "radius_km": 150, "quake_min_mag": 3.0,
+    "nws": True, "usgs": True, "poll_minutes": 5, "channel": "#alert",
+}
+_stop = False
+
+
+def _on_term(*_):
+    global _stop
+    _stop = True
+
+
+def clean(s, n=300):
+    """Plain text only: drop control characters, collapse spaces, cap length."""
+    s = re.sub(r"[\x00-\x1f\x7f]+", " ", str(s or ""))
+    return re.sub(r"\s+", " ", s).strip()[:n]
+
+
+def fit(s, n=140):
+    """Trim to n characters at a word boundary, with an ellipsis."""
+    s = clean(s, 1000)
+    if len(s) <= n:
+        return s
+    cut = s[: n - 1].rsplit(" ", 1)[0].rstrip(" ,;-")
+    return (cut or s[: n - 1]) + "\u2026"
+
+
+def load_config():
+    cfg = dict(DEFAULTS)
+    try:
+        with open(os.path.join(DATA, "config.json"), encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            for k in DEFAULTS:
+                if k in raw:
+                    cfg[k] = raw[k]
+    except (OSError, ValueError):
+        pass
+    # validate every field; anything odd falls back to the default
+    def num(v, lo, hi, d):
+        try:
+            v = float(v)
+            return v if lo <= v <= hi and math.isfinite(v) else d
+        except (TypeError, ValueError):
+            return d
+    cfg["lat"] = num(cfg["lat"], -90, 90, None)
+    cfg["lon"] = num(cfg["lon"], -180, 180, None)
+    cfg["radius_km"] = num(cfg["radius_km"], 10, 1000, 150)
+    cfg["quake_min_mag"] = num(cfg["quake_min_mag"], 1, 9, 3.0)
+    cfg["poll_minutes"] = num(cfg["poll_minutes"], 2, 60, 5)
+    cfg["nws"] = cfg["nws"] is True
+    cfg["usgs"] = cfg["usgs"] is True
+    ch = clean(cfg["channel"], 32)
+    cfg["channel"] = ch if re.fullmatch(r"#?[\w-]{1,31}", ch) else "#alert"
+    return cfg
+
+
+def get_json(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/geo+json, application/json"})
+    with urllib.request.urlopen(req, timeout=15) as r:  # nosec B310: fixed https hosts below
+        body = r.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise ValueError("response too large")
+    return json.loads(body.decode("utf-8"))
+
+
+def nws_alerts(cfg):
+    url = "https://api.weather.gov/alerts/active?point=" + urllib.parse.quote(f"{cfg['lat']:.4f},{cfg['lon']:.4f}")
+    out = []
+    for f in (get_json(url).get("features") or [])[:MAX_ALERTS]:
+        p = f.get("properties") or {}
+        event = clean(p.get("event"), 60)
+        area = clean(p.get("areaDesc"), 400)
+        ends = clean(p.get("ends") or p.get("expires"), 40)
+        until = f" until {ends[11:16]}" if re.match(r"\d{4}-\d\d-\d\dT\d\d:\d\d", ends) else ""
+        out.append({
+            "id": "nws:" + clean(p.get("id") or f.get("id"), 120),
+            "source": "NWS", "title": event, "area": area,
+            "severity": clean(p.get("severity"), 20).lower() or "unknown",
+            "at": clean(p.get("effective") or p.get("sent"), 40), "expires": ends,
+            "detail": clean(p.get("description"), 1200), "instruction": clean(p.get("instruction"), 600),
+            "text": fit(f"NWS: {event}{until} - {area}"),
+        })
+    return out
+
+
+def usgs_alerts(cfg):
+    q = urllib.parse.urlencode({
+        "format": "geojson", "latitude": f"{cfg['lat']:.4f}", "longitude": f"{cfg['lon']:.4f}",
+        "maxradiuskm": int(cfg["radius_km"]), "minmagnitude": cfg["quake_min_mag"],
+        "starttime": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 6 * 3600)), "orderby": "time", "limit": MAX_ALERTS,
+    })
+    out = []
+    for f in get_json("https://earthquake.usgs.gov/fdsnws/event/1/query?" + q).get("features") or []:
+        p = f.get("properties") or {}
+        try:
+            mag = float(p.get("mag"))
+        except (TypeError, ValueError):
+            continue
+        place = clean(p.get("place"), 160)
+        t = p.get("time")
+        when = time.strftime("%H:%M", time.localtime(t / 1000)) if isinstance(t, (int, float)) else ""
+        out.append({
+            "id": "usgs:" + clean(f.get("id"), 60), "source": "USGS", "title": f"M{mag:.1f} earthquake", "area": place,
+            "severity": "severe" if mag >= 5 else "moderate" if mag >= 4 else "minor",
+            "at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t / 1000)) if isinstance(t, (int, float)) else "", "expires": "",
+            "detail": clean(p.get("title"), 200), "instruction": "", "mag": mag,
+            "text": fit(f"QUAKE M{mag:.1f} {when} {place}"),
+        })
+    return out
+
+
+def write_runtime(snapshot):
+    fd, tmp = tempfile.mkstemp(dir=DATA, prefix=".runtime-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(snapshot, f, separators=(",", ":"))
+        os.replace(tmp, os.path.join(DATA, "runtime.json"))
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def poll_once(cfg):
+    alerts, errors = [], []
+    if cfg["lat"] is None or cfg["lon"] is None:
+        errors.append("Set the alert area in Hoptics Scope > Alerts.")
+    else:
+        for on, fn, name in ((cfg["nws"], nws_alerts, "NWS"), (cfg["usgs"], usgs_alerts, "USGS")):
+            if not on:
+                continue
+            try:
+                alerts.extend(fn(cfg))
+            except Exception as e:  # network or format problem: report, keep running
+                errors.append(f"{name}: {clean(type(e).__name__)}")
+    return {
+        "service": "hoptics-scope", "version": VERSION, "updated": int(time.time()),
+        "config": {k: cfg[k] for k in ("lat", "lon", "radius_km", "quake_min_mag", "nws", "usgs", "poll_minutes", "channel")},
+        "alerts": alerts[:MAX_ALERTS], "errors": errors[:5],
+    }
+
+
+def main():
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGINT, _on_term)
+    os.makedirs(DATA, exist_ok=True)
+    backoff = 0
+    while not _stop:
+        cfg = load_config()
+        snap = poll_once(cfg)
+        write_runtime(snap)
+        backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
+        wait = cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1)
+        end = time.time() + min(wait, 3600)
+        while not _stop and time.time() < end:
+            time.sleep(1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
