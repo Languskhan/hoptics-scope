@@ -1,6 +1,7 @@
 // Hoptics Network: what your region's observers hear (CoreScope feed or an MQTT broker), from the Scope service.
 import { h, clear, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, linkQuality, saveConfig } from './core.js';
 import { spark } from './charts.js';
+import { brokerDrawer } from './broker.js';
 
 const TYPE_NUM = { req: 0, resp: 1, dm: 2, ack: 3, advert: 4, grp: 5, gdata: 6, anon: 7, path: 8, trace: 9, multi: 10, ctrl: 11, raw: 15 };
 const PRESETS = [['SacMesh (SMF)', 'wss://scope.sacmesh.org/ws']];
@@ -69,6 +70,8 @@ export function networkView(root, { drawer, closeDrawer }) {
     h('span', { text: `${r.heard.length} heard` }),
     h('span', null, here.has(r.hash) ? h('span', { class: 'pill good sm', text: 'Here too' }) : h('span', { class: 'pill sm', text: 'Not here' })));
 
+  const openBroker = () => { open = null; brokerDrawer({ drawer, saveConfig, onSaved: () => setTimeout(refresh, 6000) }); };
+
   function sourceDrawer() {
     open = null;
     const st = netState.snap?.settings || {};
@@ -97,6 +100,7 @@ export function networkView(root, { drawer, closeDrawer }) {
         h('div', { class: 'row gap' }, PRESETS.map(([l, u]) => h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { url.value = u; }, text: l })))]
         : src === 'mqtt' ? [
           h('p', { class: 'fine', text: 'For a broker that lets you read observer packets. Many shared observer brokers only accept uploads; if yours refuses, Scope says so.' }),
+          h('div', { class: 'row gap' }, h('span', { class: 'fine', text: 'No broker of your own yet?' }), h('button', { class: 'btn ghost sm', type: 'button', onclick: openBroker, text: 'Make my own broker' })),
           h('div', { class: 'form' }, h('label', null, 'Broker address', host), h('label', null, 'Port', port), h('label', null, 'User name', user), h('label', null, 'Password', pass), h('label', null, 'Topic', topic), tr === 'wss' ? h('label', null, 'WebSocket path', path) : h('span')),
           h('div', { class: 'setting' }, h('span', { text: 'Connection' }), trSeg),
           tr === 'tcp' ? h('p', { class: 'fine t-warn', text: 'Plain TCP is not encrypted. Scope only sends a password this way to a broker on your own network.' }) : null]
@@ -136,7 +140,8 @@ export function networkView(root, { drawer, closeDrawer }) {
     n?.error && n.state !== 'live' ? h('div', { class: 'verdict t-bad' }, h('b', { text: srcText(st) }), h('p', { text: n.error })) : null);
     if (!on) {
       head.append(h('div', { class: 'empty big' }, h('p', { text: 'See what your region\'s observers hear, your Hoptics boards included, next to what your repeater hears.' }),
-        h('button', { class: 'btn primary', type: 'button', onclick: sourceDrawer, text: 'Choose a source' })));
+        h('div', { class: 'row gap center' }, h('button', { class: 'btn primary', type: 'button', onclick: sourceDrawer, text: 'Choose a source' }),
+          h('button', { class: 'btn ghost', type: 'button', onclick: openBroker, text: 'Make my own broker' }))));
       clear(body).append(head);
       return;
     }
