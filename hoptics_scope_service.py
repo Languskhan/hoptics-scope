@@ -1,9 +1,11 @@
 """Hoptics Scope background service (openHop plugin runtime).
 
 Fetches weather (NWS) and earthquake (USGS) alerts for the configured area,
-optionally follows Hoptics Network (hoptics_scope_net), and publishes both to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
-users can read (GET /api/plugins/runtime). It opens no network port and never
-transmits on the mesh: sending an alert is always a manual button in Scope.
+optionally follows Hoptics Network (hoptics_scope_net) and a Meshtastic node on
+the Pi (hoptics_scope_mesh), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+users can read (GET /api/plugins/runtime). It opens no network port. It never
+transmits on MeshCore; on Meshtastic it sends only the text messages you send from
+Scope's chat (alerts are always a manual button).
 
 Standard library only, so nothing extra is installed on the repeater.
 """
@@ -18,9 +20,10 @@ import time
 import urllib.parse
 import urllib.request
 
+import hoptics_scope_mesh as mesh
 import hoptics_scope_net as net
 
-VERSION = "0.5.1"
+VERSION = "0.6.0"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -173,15 +176,30 @@ def poll_once(cfg):
     }
 
 
+def config_mtime():
+    try:
+        return os.stat(os.path.join(DATA, "config.json")).st_mtime_ns
+    except OSError:
+        return 0
+
+
 def main():
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     os.makedirs(DATA, exist_ok=True)
-    # openHop restarts the service when settings are saved, so the network settings are read once
-    ncfg = net.net_config(read_raw_config())
+    # openHop restarts the service when settings are saved with restart; Meshtastic messages
+    # from the page are saved without a restart, so the settings file is watched for those
+    raw = read_raw_config()
+    ncfg = net.net_config(raw)
     network = net.Network(ncfg, UA)
     network.start()
-    backoff, snap, next_poll, next_write = 0, None, 0.0, 0.0
+    mcfg = mesh.mt_config(raw)
+    mt = mesh.Mesh(mcfg, DATA)
+    mt.start()
+    mt.take_outbox(mcfg["mt_outbox"])
+    seen_mtime = config_mtime()
+    backoff, snap, next_poll, next_write, next_ports, next_save = 0, None, 0.0, 0.0, 0.0, 0.0
+    ports, last_write = [], 0.0
     while not _stop:
         now = time.time()
         if now >= next_poll:
@@ -190,13 +208,31 @@ def main():
             backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
             next_poll = now + min(cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1), 3600)
             next_write = 0
+        mtime = config_mtime()
+        if mtime != seen_mtime:
+            seen_mtime = mtime
+            mt.take_outbox(mesh.outbox(read_raw_config().get("mt_outbox")))
+        if now >= next_ports:
+            held = getattr(mt.link, "real", None)
+            fresh = mesh.serial_ports(held)
+            if fresh != ports:
+                ports, next_write = fresh, 0
+            next_ports = now + 30
+        if (mt.urgent and now - last_write >= 2) or (mt.dirty and now - last_write >= 15):
+            next_write = 0                        # chat reaches the page within ~2 s; other Meshtastic news is batched (spares the SD card)
         if now >= next_write:
+            last_write = now
             snap["network"] = network.col.snapshot(ncfg)
+            snap["meshtastic"] = mt.snapshot(ports)
             snap["updated_net"] = int(now)
             write_runtime(snap)
-            next_write = now + (5 if ncfg["net_source"] != "off" else 3600)
-        time.sleep(1)
+            next_write = now + (5 if ncfg["net_source"] != "off" or mcfg["mt_mode"] != "off" else 3600)
+        if now >= next_save:
+            mt.save()
+            next_save = now + 15
+        time.sleep(0.5)
     network.shutdown()
+    mt.shutdown()
     return 0
 
 

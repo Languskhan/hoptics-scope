@@ -1,5 +1,5 @@
 """Local mock of the openHop API for visual testing. Fake data only."""
-import json, math, random, time, sys, os
+import json, math, random, time, sys, os, subprocess
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 ROOT = os.path.join(os.path.dirname(__file__), '..', 'share', 'openhop', 'plugins', 'hoptics.scope')
 now = time.time(); random.seed(4)
@@ -42,7 +42,12 @@ class H(SimpleHTTPRequestHandler):
         p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
         hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
         if p in API: return self.j(API[p])
+        if p == '/api/plugins/runtime' and DATA:
+            try: rt = json.load(open(os.path.join(DATA, 'runtime.json')))
+            except (OSError, ValueError): return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': False}})
+            rt['network'] = NETSNAP; return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': rt}})
         if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': {'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]}}})
+        if p == '/api/plugins/settings' and DATA: return self.j({'success': True, 'data': {'config': live_config()}})
         if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine']}}})
         if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
         if p == '/api/recent_packets': return self.j([dict(pkt(i), packet_hash=NETSNAP['recent'][i]['hash'].lower()) if i < 12 else pkt(i) for i in range(120)])
@@ -58,5 +63,24 @@ class H(SimpleHTTPRequestHandler):
         self.send_response(404); self.end_headers()
 class H2(H):
     def do_POST(self):
-        n = int(self.headers.get('Content-Length') or 0); b = self.rfile.read(min(n, 65536)); print('POST', self.path, b.decode()[:400], flush=True); self.j({'success': True})
+        n = int(self.headers.get('Content-Length') or 0); b = self.rfile.read(min(n, 300000)); print('POST', self.path, b.decode()[:400], flush=True)
+        if self.path.startswith('/api/plugins/settings') and DATA:
+            body = json.loads(b)
+            tmp = os.path.join(DATA, '.cfg.tmp'); json.dump(body['config'], open(tmp, 'w')); os.replace(tmp, os.path.join(DATA, 'config.json'))
+            if body.get('restart'): start_service()
+        self.j({'success': True})
+
+# Live mode (SCOPE_DATA=/some/dir): run the real Scope service in that folder, serve its runtime.json
+# and config.json, and restart it on a settings save with restart, the way openHop does.
+DATA = os.environ.get('SCOPE_DATA')
+SVC = None
+def start_service():
+    global SVC
+    if SVC: SVC.terminate(); SVC.wait(5)
+    SVC = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(__file__), '..', 'hoptics_scope_service.py')], env={**os.environ, 'OPENHOP_PLUGIN_DATA': DATA})
+def live_config():
+    try: return json.load(open(os.path.join(DATA, 'config.json')))
+    except (OSError, ValueError): return {}
+if DATA:
+    os.makedirs(DATA, exist_ok=True); start_service()
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1]) if len(sys.argv) > 1 else 8765), H2).serve_forever()

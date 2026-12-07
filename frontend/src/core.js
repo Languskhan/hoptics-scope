@@ -52,6 +52,19 @@ const ICONS = {
   alerts: 'M12 3l10 18H2zM12 10v5M12 18v.5',
   network: 'M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0M12 12v9M2 12a10 10 0 0 1 20 0',
   retry: 'M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.3-3L4 10M4 15a8 8 0 0 0 14.3 3L20 14',
+  meshtastic: 'M3 19L9 5l4 9M11 19l6-14 4 14',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+  plus: 'M12 5v14M5 12h14',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
+  up: 'M12 19V5M6 11l6-6 6 6',
+  down: 'M12 5v14M6 13l6 6 6-6',
+  resize: 'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+  full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
+  clockic: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M12 7v5l3 2',
+  usb: 'M12 3v14M12 3l-2 3h4zM8 10v3l4 2M16 9v3l-4 2M12 17m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  wifi: 'M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M12 19.5h.01',
 };
 export function icon(name, size = 18) {
   return h('svg', { class: 'ico', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.7, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' }, h('path', { d: ICONS[name] || '' }));
@@ -104,11 +117,51 @@ export async function api(path, { method = 'GET', body, timeout = 12000 } = {}) 
   } finally { clearTimeout(timer); }
 }
 
-// openHop replaces the plugin's settings whole, so merge a change into what is saved (alerts and network share them).
-export async function saveConfig(patch) {
-  const cur = await api(`/api/plugins/settings?id=${PLUGIN_ID}`);
-  const config = { ...(cur?.config && typeof cur.config === 'object' ? cur.config : {}), ...patch };
-  return api('/api/plugins/settings', { method: 'POST', body: { id: PLUGIN_ID, restart: true, config } });
+// openHop replaces the plugin's settings whole, so merge a change into what is saved (alerts, network,
+// Meshtastic and the shared dashboard layout all live there). Saves run one at a time so two quick
+// changes can't overwrite each other. restart:false keeps the service running (used for chat sends).
+let saveChain = Promise.resolve();
+export function saveConfig(patch, { restart = true } = {}) {
+  const run = async () => {
+    const cur = await api(`/api/plugins/settings?id=${PLUGIN_ID}`);
+    const base = cur?.config && typeof cur.config === 'object' ? cur.config : {};
+    const config = { ...base, ...(typeof patch === 'function' ? patch(base) : patch) };
+    return api('/api/plugins/settings', { method: 'POST', body: { id: PLUGIN_ID, restart, config } });
+  };
+  const p = saveChain.then(run, run);
+  saveChain = p.catch(() => {});
+  return p;
+}
+
+// The service's latest report (alerts, Hoptics Network, Meshtastic), shared by every page.
+export const service = (() => {
+  const bus = emitter();
+  const st = { snap: null, err: '', at: 0 };
+  let inflight = null, fast = 0, timer = 0;
+  async function load() {
+    if (inflight) return inflight;
+    inflight = (async () => {
+      try {
+        const r = await api(`/api/plugins/runtime?id=${PLUGIN_ID}`);
+        st.snap = r?.exists ? r.runtime : null;
+        st.err = r?.exists ? '' : 'The Scope service has not reported yet. Make sure Hoptics Scope is started on the Plugins page.';
+      } catch (e) { st.err = e.message; }
+      st.at = Date.now(); inflight = null; bus.emit('change', st.snap); return st.snap;
+    })();
+    return inflight;
+  }
+  function loop() {
+    clearTimeout(timer);
+    timer = setTimeout(async () => { if (document.visibilityState === 'visible' || !fast) await load(); loop(); }, fast ? 2500 : 30000);
+  }
+  // pages that show live Meshtastic data ask for quick updates while they are open
+  function quick(on) { fast = Math.max(0, fast + (on ? 1 : -1)); if (on) load(); loop(); return () => quick(false); }
+  return { st, load, on: bus.on, quick, start: () => { load(); loop(); } };
+})();
+
+export function randomId() {
+  const b = new Uint8Array(6); crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
 // Keep the shared dashboard session alive while Scope is open.
