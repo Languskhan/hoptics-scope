@@ -1,0 +1,157 @@
+"""Hoptics Network tests: decoding, hostile input, the WebSocket and MQTT clients against local fakes.
+Run: python3 tests/test_net.py   (with openhop_core installed it also cross-checks the hashes)"""
+import base64, hashlib, json, os, socket, struct, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import hoptics_scope_net as n
+
+# ---- decoding: flood group text, 2-byte path hashes, 2 hops
+raw = bytes([0x15, 0x42, 0xAA, 0xBB, 0xCC, 0xDD]) + bytes(range(20))
+d = n.decode(raw)
+assert d["type"] == 5 and d["route"] == 1 and d["hops"] == 2 and d["hsz"] == 2 and d["path"] == ["AABB", "CCDD"], d
+assert d["hash"] == hashlib.sha256(bytes([5]) + bytes(range(20))).digest()[:8].hex().upper()
+# transport flood (route 0) carries 4 transport-code bytes before path_len
+t = n.decode(bytes([0x10, 1, 2, 3, 4, 0x01, 0x99]) + b"x" * 10)
+assert t and t["route"] == 0 and t["hops"] == 1 and t["path"] == ["99"], t
+# trace hashes path_len too
+tr = bytes([0x26, 0x00]) + b"trace"
+assert n.decode(tr)["hash"] == hashlib.sha256(bytes([9]) + struct.pack("<H", 0) + b"trace").digest()[:8].hex().upper()
+try:
+    from openhop_core.protocol.packet import Packet      # installed on a repeater; optional here
+except ImportError:
+    Packet = None
+if Packet:
+    for r in (raw, tr, bytes([0x11, 0x03, 1, 2, 3]) + b"advert-payload"):
+        p = Packet(); p.read_from(r)
+        assert p.calculate_packet_hash().hex().upper()[:16] == n.decode(r)["hash"], r
+    print("hashes match openhop_core")
+# hostile packets
+for bad in (b"", b"\x15", bytes([0x15, 0xFF]), bytes([0x15, 0x05, 1]), bytes([0xD5, 0]), bytes([0x10, 1, 2]), b"\x15" + b"\x00" * 300):
+    assert n.decode(bad) is None, bad
+
+# ---- parse_item: CoreScope and MQTT shapes, hostile fields
+cs = {"type": "packet", "data": {"raw_hex": raw.hex(), "observer_id": "a1b2c3d4e5f60011", "observer_name": "Folsom\x07 <b>Ridge</b>", "snr": 7.5, "rssi": -98}}
+i = n.parse_item(cs)
+assert i["obs"] == "A1B2C3D4E5F6" and i["name"] == "Folsom <b>Ridge</b>" and i["snr"] == 7.5, i
+mq = {"origin": "BLUFFS M7", "raw": raw.hex().upper(), "SNR": "-3.25", "RSSI": "-110"}
+i = n.parse_item(mq, "meshcore/SMF/0102030405060708090A/packets")
+assert i["obs"] == "010203040506" and i["snr"] == -3.25 and i["rssi"] == -110, i
+for bad in ({"raw_hex": "zz"}, {"raw_hex": "1" * 9999}, {"raw_hex": raw.hex()}, {"raw_hex": raw.hex(), "observer_id": "nothex!!!!!!"}, [], "x", {"raw_hex": raw.hex(), "observer_id": "a1b2c3d4e5f6", "snr": "1e999"}):
+    r = n.parse_item(bad)
+    assert r is None or r["snr"] is None, bad
+
+# ---- settings validation
+c = n.net_config({"net_source": "evil", "net_url": "javascript:alert(1)", "mqtt_host": "a b;rm", "mqtt_port": 99999, "mqtt_transport": "udp",
+                  "mqtt_path": "x", "mqtt_topic": "a/#/b", "net_mine": ["zz", "a1b2c3d4e5f60011", 5] * 40, "mqtt_pass": "secret"})
+assert c["net_source"] == "off" and c["net_url"] == "wss://scope.sacmesh.org/ws" and c["mqtt_host"] == "" and c["mqtt_port"] == 8883, c
+assert c["mqtt_transport"] == "tls" and c["mqtt_path"] == "/mqtt" and c["mqtt_topic"] == "meshcore/+/+/packets" and c["net_mine"] == ["A1B2C3D4E5F6"], c
+assert "mqtt_pass" not in n.public_view(c) and n.public_view(c)["mqtt_pass_set"]
+assert n.net_config({"net_url": "scope.sacmesh.org"})["net_url"] == "wss://scope.sacmesh.org/ws"
+assert n.net_config({"net_url": "wss://user:pw@h/ws"})["net_url"] == "wss://scope.sacmesh.org/ws"
+
+# ---- the RFC 6455 handshake example (the fake server below must not be the only check)
+assert n.accept_for('dGhlIHNhbXBsZSBub25jZQ==') == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+
+# ---- collector
+col = n.Collector(["A1B2C3D4E5F6"])
+for k in range(300):
+    col.add(dict(n.decode(bytes([0x15, 0]) + bytes([k % 256, k // 256])), obs="%012X" % (k % 250), name="o", snr=1.0, rssi=-90))
+s = col.snapshot(c)
+assert len(s["observers"]) <= n.MAX_OBS and len(s["recent"]) == n.MAX_RECENT and s["unique"] == 300 and s["reports"] == 300, (len(s["observers"]), s["unique"])
+json.dumps(s)
+
+# ---- fake CoreScope WebSocket server
+def ws_frame(op, data, fin=True):
+    ln = len(data)
+    h = bytes([(0x80 if fin else 0) | op]) + (bytes([ln]) if ln < 126 else bytes([126]) + struct.pack(">H", ln) if ln < 65536 else bytes([127]) + struct.pack(">Q", ln))
+    return h + data
+
+def serve(handler):
+    srv = socket.socket(); srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); srv.bind(("127.0.0.1", 0)); srv.listen(4)
+    threading.Thread(target=handler, args=(srv,), daemon=True).start()
+    return srv.getsockname()[1]
+
+def handshake(conn, extra=b""):
+    req = b""
+    while b"\r\n\r\n" not in req:
+        req += conn.recv(1024)
+    key = [l.split(": ")[1] for l in req.decode().split("\r\n") if l.lower().startswith("sec-websocket-key")][0]
+    acc = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
+    conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" + extra + b"Sec-WebSocket-Accept: " + acc + b"\r\n\r\n")
+    return req
+
+def read_client_frame(conn):
+    b0, b1 = conn.recv(2)
+    ln = b1 & 0x7F
+    if ln == 126: ln = struct.unpack(">H", conn.recv(2))[0]
+    mask = conn.recv(4); data = b""
+    while len(data) < ln: data += conn.recv(ln - len(data))
+    return b0 & 15, bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+
+got = {}
+def corescope(srv):
+    conn, _ = srv.accept()
+    conn.sendall(b"HTTP/1.1 301 Moved\r\nLocation: /live/ws\r\nContent-Length: 0\r\n\r\n"); conn.close()
+    conn, _ = srv.accept()
+    got["path"] = handshake(conn).split(b" ")[1]
+    msg = json.dumps(cs).encode()
+    conn.sendall(ws_frame(1, msg[:30], fin=False) + ws_frame(9, b"hi") + ws_frame(0, msg[30:]))
+    got["pong"] = read_client_frame(conn)
+    conn.sendall(ws_frame(1, b"[" * 70000))                          # too big: skipped
+    conn.sendall(ws_frame(1, b"[" * 5000 + b"]" * 5000))              # deep nesting: dropped
+    conn.sendall(ws_frame(1, json.dumps({"type": "stats"}).encode()))
+    conn.sendall(ws_frame(1, json.dumps(cs).encode()))
+    time.sleep(0.5); conn.sendall(ws_frame(8, b"")); time.sleep(0.2); conn.close()
+
+port = serve(corescope)
+w = n.Network(n.net_config({"net_source": "corescope", "net_url": f"ws://127.0.0.1:{port}/ws"}), "test")
+w.start(); time.sleep(1.5); w.shutdown()
+s = w.col.snapshot(w.cfg)
+assert got["path"] == b"/live/ws" and got["pong"] == (10, b"hi"), got
+assert s["reports"] == 2 and s["unique"] == 1 and s["observers"][0]["name"] == "Folsom <b>Ridge</b>" and s["recent"][0]["heard"][0]["id"] == "A1B2C3D4E5F6", s
+assert s["state"] in ("failed", "connecting") and "closed" in s["error"], s["error"]
+
+# downgrade and public plain ws are refused
+for url, why in (("ws://8.8.8.8/ws", "own network"),):
+    try: n.WebSocket(url); raise AssertionError("allowed " + url)
+    except n.NetError as e: assert why in str(e), e
+# ---- fake MQTT broker
+def mqtt_broker(srv, deny=False, bad_pw=False):
+    conn, _ = srv.accept()
+    def pkt():
+        b0 = conn.recv(1)[0]; ln, mult = 0, 1
+        while True:
+            b = conn.recv(1)[0]; ln += (b & 127) * mult; mult *= 128
+            if not b & 128: break
+        body = b""
+        while len(body) < ln: body += conn.recv(ln - len(body))
+        return b0, body
+    b0, body = pkt(); got["connect"] = body
+    conn.sendall(bytes([0x20, 2, 0, 4 if bad_pw else 0]))
+    if bad_pw: time.sleep(0.2); conn.close(); return
+    b0, body = pkt(); got["sub"] = body
+    conn.sendall(bytes([0x90, 3]) + body[:2] + (b"\x80" if deny else b"\x00"))
+    if deny: time.sleep(0.5); conn.close(); return
+    topic = b"meshcore/SMF/0102030405060708/packets"
+    payload = json.dumps(mq).encode()
+    conn.sendall(n._mpacket(0x30, struct.pack(">H", len(topic)) + topic + payload))
+    conn.sendall(n._mpacket(0x30, struct.pack(">H", len(topic)) + topic + b"x" * 70000))   # skipped
+    conn.sendall(n._mpacket(0x30, struct.pack(">H", len(topic)) + topic + payload))
+    time.sleep(0.6); conn.close()
+
+port = serve(mqtt_broker)
+cfg = n.net_config({"net_source": "mqtt", "mqtt_host": "127.0.0.1", "mqtt_port": port, "mqtt_transport": "tcp", "mqtt_user": "obs", "mqtt_pass": "pw", "mqtt_topic": "meshcore/SMF/+/packets"})
+w = n.Network(cfg, "test"); w.start(); time.sleep(1.2); w.shutdown()
+s = w.col.snapshot(cfg)
+assert got["connect"][:6] == b"\x00\x04MQTT" and got["connect"][7] == 0xC2 and b"pw" in got["connect"], got["connect"]
+assert got["sub"].endswith(b"meshcore/SMF/+/packets\x00") and s["reports"] == 2 and s["observers"][0]["id"] == "010203040506", s
+
+port = serve(lambda srv: mqtt_broker(srv, deny=True))
+w = n.Network(dict(cfg, mqtt_port=port), "test"); w.start(); time.sleep(1); w.shutdown()
+assert "not allowed to read" in w.col.snapshot(cfg)["error"], w.col.snapshot(cfg)["error"]
+port = serve(lambda srv: mqtt_broker(srv, bad_pw=True))
+w = n.Network(dict(cfg, mqtt_port=port), "test"); w.start(); time.sleep(1); w.shutdown()
+assert "user name or password" in w.col.snapshot(cfg)["error"]
+# a password never goes over plain TCP to the internet
+try: n.Mqtt(dict(cfg, mqtt_host="broker.example.com"), "t"); raise AssertionError("sent password in clear")
+except n.NetError as e: assert "TLS" in str(e)
+print("network tests passed")

@@ -1,0 +1,601 @@
+"""Hoptics Network: packets your region's observers hear, for Hoptics Scope.
+
+Two sources, both outbound and read-only:
+  - a CoreScope live feed (the public WebSocket its live map uses), e.g. SacMesh's
+    wss://scope.sacmesh.org/ws, which carries what every SMF observer uploads;
+  - an MQTT broker you choose, subscribed to MeshCore observer topics.
+
+Nothing is ever published or sent on the mesh. The only bytes sent are the
+connection handshakes, keep-alives and one MQTT SUBSCRIBE. Every message is
+size-capped, rate-capped and validated; anything odd is dropped.
+
+Standard library only.
+"""
+import base64
+import collections
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import socket
+import ssl
+import struct
+import threading
+import time
+import urllib.parse
+
+MAX_MSG = 64 * 1024        # largest message kept (a MeshCore packet is < 256 bytes; JSON around it is small)
+MAX_HDR = 16 * 1024        # largest HTTP response header block
+MAX_RATE = 60              # messages handled per second; the rest are counted and skipped
+MAX_OBS = 200
+MAX_RECENT = 60
+MAX_SEEN = 4000
+MAX_MINE = 32
+TIMEOUT = 20
+HEX = re.compile(r"[0-9A-Fa-f]+")
+HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*|[0-9a-f:]{2,39}", re.I)
+CTRL = re.compile(r"[\x00-\x1f\x7f]+")
+TYPES = {0: "req", 1: "resp", 2: "dm", 3: "ack", 4: "advert", 5: "grp", 6: "gdata", 7: "anon", 8: "path", 9: "trace", 10: "multi", 11: "ctrl", 15: "raw"}
+
+NET_DEFAULTS = {
+    "net_source": "off",                      # off | corescope | mqtt
+    "net_url": "wss://scope.sacmesh.org/ws",
+    "mqtt_host": "", "mqtt_port": 8883, "mqtt_transport": "tls",  # tls | tcp | wss
+    "mqtt_path": "/mqtt", "mqtt_user": "", "mqtt_pass": "", "mqtt_topic": "meshcore/+/+/packets",
+    "net_mine": [],
+}
+
+
+class NetError(Exception):
+    pass
+
+
+def text(s, n):
+    return re.sub(r"\s+", " ", CTRL.sub(" ", str(s or ""))).strip()[:n]
+
+
+def is_private(host):
+    """True for loopback / LAN / link-local hosts (by literal IP or .local name)."""
+    if host.endswith(".local") or host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+
+def net_config(raw):
+    """Validated network settings from config.json; anything odd falls back to the default."""
+    c = dict(NET_DEFAULTS)
+    raw = raw if isinstance(raw, dict) else {}
+    src = raw.get("net_source")
+    c["net_source"] = src if src in ("off", "corescope", "mqtt") else "off"
+    url = text(raw.get("net_url"), 200)
+    if url:
+        p = urllib.parse.urlsplit(url if "://" in url else "wss://" + url)
+        try:
+            port_ok = p.port is None or 0 < p.port < 65536
+        except ValueError:
+            port_ok = False
+        if (p.scheme in ("wss", "ws") and HOST.fullmatch(p.hostname or "") and port_ok and not p.username
+                and not p.query and not p.fragment and re.fullmatch(r"[\w./~-]*", p.path)):
+            c["net_url"] = urllib.parse.urlunsplit((p.scheme, p.netloc, p.path or "/ws", "", ""))
+    host = text(raw.get("mqtt_host"), 120).lower().strip("[]")
+    if HOST.fullmatch(host):
+        c["mqtt_host"] = host
+    try:
+        port = int(raw.get("mqtt_port"))
+        c["mqtt_port"] = port if 1 <= port <= 65535 else 8883
+    except (TypeError, ValueError):
+        pass
+    if raw.get("mqtt_transport") in ("tls", "tcp", "wss"):
+        c["mqtt_transport"] = raw["mqtt_transport"]
+    path = text(raw.get("mqtt_path"), 80)
+    if re.fullmatch(r"/[\w./~-]*", path):
+        c["mqtt_path"] = path
+    c["mqtt_user"] = text(raw.get("mqtt_user"), 128)
+    c["mqtt_pass"] = str(raw.get("mqtt_pass") or "")[:256]
+    topic = text(raw.get("mqtt_topic"), 160)
+    if topic and re.fullmatch(r"[\w+#/.-]+", topic) and ("#" not in topic or topic.endswith("#")):
+        c["mqtt_topic"] = topic
+    mine = raw.get("net_mine")
+    if isinstance(mine, list):
+        c["net_mine"] = sorted({m.upper()[:12] for m in mine if isinstance(m, str) and re.fullmatch(r"[0-9A-Fa-f]{8,64}", m)})[:MAX_MINE]
+    return c
+
+
+def public_view(c):
+    """Settings safe to show on the page: never the password."""
+    v = {k: c[k] for k in NET_DEFAULTS if k != "mqtt_pass"}
+    v["mqtt_pass_set"] = bool(c["mqtt_pass"])
+    return v
+
+
+# ---------------------------------------------------------------- MeshCore packet decoding
+
+def decode(raw):
+    """Header fields and the packet hash (as openHop shows it) from raw bytes, or None."""
+    if len(raw) < 2 or len(raw) > 255:
+        return None
+    hdr = raw[0]
+    route, ptype, ver = hdr & 3, (hdr >> 2) & 15, hdr >> 6
+    if ver > 1:
+        return None
+    i = 1 + (4 if route in (0, 3) else 0)
+    if i >= len(raw):
+        return None
+    pl = raw[i]
+    size, count = (pl >> 6) + 1, pl & 63
+    if size > 3 or count * size > 64 or i + 1 + count * size > len(raw):
+        return None
+    path = raw[i + 1:i + 1 + count * size]
+    payload = raw[i + 1 + count * size:]
+    sha = hashlib.sha256(bytes([ptype]))
+    if ptype == 9:
+        sha.update(struct.pack("<H", pl))
+    sha.update(payload)
+    return {
+        "hash": sha.digest()[:8].hex().upper(), "type": ptype, "route": route, "hops": count, "hsz": size,
+        "path": [path[k:k + size].hex().upper() for k in range(0, min(len(path), 8 * size), size)], "len": len(raw),
+    }
+
+
+def _num(v, lo, hi):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 2) if lo <= v <= hi else None
+
+
+def parse_item(data, topic=""):
+    """One observer report (CoreScope broadcast or MQTT packets message) -> dict, or None."""
+    if not isinstance(data, dict):
+        return None
+    if data.get("type") == "packet" and isinstance(data.get("data"), dict):
+        data = data["data"]                       # CoreScope wraps its packets
+    raw = data.get("raw_hex", data.get("raw"))
+    if not isinstance(raw, str) or len(raw) > 512 or len(raw) % 2 or not HEX.fullmatch(raw):
+        return None
+    d = decode(bytes.fromhex(raw))
+    if not d:
+        return None
+    oid = data.get("observer_id", data.get("origin_id"))
+    if not (isinstance(oid, str) and re.fullmatch(r"[0-9A-Fa-f]{12,64}", oid)):
+        seg = topic.split("/")                    # meshcore/{IATA}/{PUBLIC_KEY}/packets
+        oid = seg[2] if len(seg) >= 4 and re.fullmatch(r"[0-9A-Fa-f]{12,64}", seg[2]) else ""
+    d["obs"] = oid.upper()[:12]
+    d["name"] = text(data.get("observer_name", data.get("origin")), 32)
+    d["snr"] = _num(data.get("snr", data.get("SNR")), -40, 40)
+    d["rssi"] = _num(data.get("rssi", data.get("RSSI")), -160, 10)
+    return d if d["obs"] else None
+
+
+# ---------------------------------------------------------------- what the page sees
+
+class Collector:
+    def __init__(self, mine=()):
+        self.lock = threading.Lock()
+        self.mine = set(mine)
+        self.obs = {}
+        self.recent = collections.OrderedDict()
+        self.seen = collections.OrderedDict()
+        self.minutes = collections.deque(maxlen=60)
+        self.types = collections.Counter()
+        self.reports = self.unique = self.skipped = 0
+        self.state, self.error, self.since = "off", "", 0
+
+    def status(self, state, error=""):
+        with self.lock:
+            self.state, self.error = state, text(error, 160)
+            if state == "live":
+                self.since = int(time.time())
+
+    def add(self, d):
+        now = int(time.time())
+        with self.lock:
+            self.reports += 1
+            m = now // 60
+            if self.minutes and self.minutes[-1][0] == m:
+                self.minutes[-1][1] += 1
+            else:
+                self.minutes.append([m, 1])
+            o = self.obs.get(d["obs"])
+            if o is None:
+                if len(self.obs) >= MAX_OBS:
+                    del self.obs[min(self.obs, key=lambda k: self.obs[k]["last"])]
+                o = self.obs[d["obs"]] = {"id": d["obs"], "name": "", "n": 0, "first": now, "last": now, "snr_sum": 0.0, "snr_n": 0, "snr": None, "rssi": None}
+            o["n"] += 1
+            o["last"] = now
+            o["name"] = d["name"] or o["name"]
+            if d["snr"] is not None:
+                o["snr"], o["snr_sum"], o["snr_n"] = d["snr"], o["snr_sum"] + d["snr"], o["snr_n"] + 1
+            if d["rssi"] is not None:
+                o["rssi"] = d["rssi"]
+            k = d["hash"]
+            if k not in self.seen:
+                self.unique += 1
+                self.types[d["type"]] += 1
+                self.seen[k] = 1
+                if len(self.seen) > MAX_SEEN:
+                    self.seen.popitem(last=False)
+            r = self.recent.get(k)
+            if r is None:
+                r = self.recent[k] = {"hash": k, "t": now, "type": d["type"], "route": d["route"], "hops": d["hops"], "hsz": d["hsz"], "path": d["path"], "len": d["len"], "heard": []}
+                while len(self.recent) > MAX_RECENT:
+                    self.recent.popitem(last=False)
+            if len(r["heard"]) < 12 and all(h["id"] != d["obs"] for h in r["heard"]):
+                r["heard"].append({"id": d["obs"], "snr": d["snr"], "hops": d["hops"]})
+
+    def skip(self):
+        with self.lock:
+            self.skipped += 1
+
+    def snapshot(self, cfg):
+        now = int(time.time())
+        with self.lock:
+            obs = sorted(self.obs.values(), key=lambda o: -o["last"])
+            return {
+                "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since,
+                "reports": self.reports, "unique": self.unique, "skipped": self.skipped,
+                "types": {TYPES.get(t, str(t)): n for t, n in self.types.items()},
+                "per_min": [[m * 60, n] for m, n in self.minutes if m * 60 > now - 3600],
+                "observers": [{"id": o["id"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
+                               "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine,
+                               "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
+                "recent": list(reversed([dict(r, heard=list(r["heard"])) for r in self.recent.values()])),
+            }
+
+
+# ---------------------------------------------------------------- transports
+
+def _tls(sock, host):
+    ctx = ssl.create_default_context()           # verifies the certificate and the host name
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    return ctx.wrap_socket(sock, server_hostname=host)
+
+
+def _connect(host, port, tls):
+    s = socket.create_connection((host, port), timeout=TIMEOUT)
+    try:
+        return _tls(s, host) if tls else s
+    except Exception:
+        s.close()
+        raise
+
+
+def _read_exact(sock, n):
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(min(65536, n - len(buf)))
+        if not chunk:
+            raise NetError("connection closed")
+        buf += chunk
+    return bytes(buf)
+
+
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"   # RFC 6455, section 1.3
+
+
+def accept_for(key):
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+
+
+class WebSocket:
+    """A minimal RFC 6455 client: text/binary messages in, pings answered."""
+
+    def __init__(self, url, subprotocol=None, ua="HopticsScope"):
+        self.sock = None
+        for _ in range(4):                       # follow up to 3 redirects
+            p = urllib.parse.urlsplit(url)
+            if p.scheme not in ("wss", "ws") or not p.hostname:
+                raise NetError("not a ws:// or wss:// address")
+            tls = p.scheme == "wss"
+            if not tls and not is_private(p.hostname):
+                raise NetError("plain ws:// is only allowed on your own network; use wss://")
+            host, port = p.hostname, p.port or (443 if tls else 80)
+            sock = _connect(host, port, tls)
+            key = base64.b64encode(os.urandom(16)).decode()
+            hosthdr = host if ":" not in host else f"[{host}]"
+            if p.port:
+                hosthdr += f":{p.port}"
+            req = (f"GET {p.path or '/'} HTTP/1.1\r\nHost: {hosthdr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                   f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nUser-Agent: {ua}\r\n"
+                   + (f"Sec-WebSocket-Protocol: {subprotocol}\r\n" if subprotocol else "") + "\r\n")
+            sock.sendall(req.encode())
+            head = bytearray()
+            while b"\r\n\r\n" not in head:
+                if len(head) > MAX_HDR:
+                    sock.close()
+                    raise NetError("response header too large")
+                b = sock.recv(1)
+                if not b:
+                    sock.close()
+                    raise NetError("closed during handshake")
+                head += b
+            lines = head.decode("latin-1").split("\r\n")
+            code = lines[0].split(" ")[1] if len(lines[0].split(" ")) > 1 else ""
+            hdrs = {k.strip().lower(): v.strip() for k, _, v in (ln.partition(":") for ln in lines[1:] if ":" in ln)}
+            if code in ("301", "302", "307", "308") and hdrs.get("location"):
+                sock.close()
+                nxt = urllib.parse.urljoin(url.replace("wss://", "https://", 1).replace("ws://", "http://", 1), hdrs["location"])
+                nxt = nxt.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+                if tls and not nxt.startswith("wss://"):
+                    raise NetError("refused a redirect from wss:// to plain ws://")
+                url = nxt
+                continue
+            want = accept_for(key)
+            if code != "101" or hdrs.get("sec-websocket-accept") != want:
+                sock.close()
+                raise NetError(f"server answered HTTP {text(code, 3) or '?'}" if code != "101" else "the server's WebSocket handshake didn't check out")
+            self.sock = sock
+            return
+        raise NetError("too many redirects")
+
+    def send(self, op, data=b""):
+        mask = os.urandom(4)
+        n = len(data)
+        head = bytes([0x80 | op]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n) if n < 65536 else bytes([0x80 | 127]) + struct.pack(">Q", n))
+        self.sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self):
+        """The next whole message (bytes), or None when it was too big and skipped."""
+        msg, too_big = bytearray(), False
+        while True:
+            b0, b1 = _read_exact(self.sock, 2)
+            fin, op, n = b0 & 0x80, b0 & 0x0F, b1 & 0x7F
+            if b1 & 0x80:
+                raise NetError("server sent a masked frame")
+            if n == 126:
+                n = struct.unpack(">H", _read_exact(self.sock, 2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", _read_exact(self.sock, 8))[0]
+                if n >> 62:
+                    raise NetError("bad frame length")
+            if op >= 8:                           # control frames: short, never fragmented
+                if n > 125:
+                    raise NetError("bad control frame")
+                data = _read_exact(self.sock, n)
+                if op == 9:
+                    self.send(10, data)
+                elif op == 8:
+                    raise NetError("server closed the feed")
+                continue
+            if too_big or len(msg) + n > MAX_MSG:
+                too_big = True
+                while n:                          # read past it without keeping it
+                    k = min(n, 65536)
+                    _read_exact(self.sock, k)
+                    n -= k
+            else:
+                msg += _read_exact(self.sock, n)
+            if fin:
+                return None if too_big else bytes(msg)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+class WsStream:
+    """MQTT bytes carried in WebSocket binary messages."""
+
+    def __init__(self, ws):
+        self.ws, self.buf = ws, bytearray()
+
+    def read(self, n):
+        while len(self.buf) < n:
+            m = self.ws.recv()
+            if m is None:
+                raise NetError("message too large")
+            self.buf += m
+        out, self.buf = bytes(self.buf[:n]), self.buf[n:]
+        return out
+
+    def write(self, b):
+        self.ws.send(2, b)
+
+    def settimeout(self, t):
+        self.ws.sock.settimeout(t)
+
+    def close(self):
+        self.ws.close()
+
+
+class SockStream:
+    def __init__(self, sock):
+        self.sock = sock
+
+    def read(self, n):
+        return _read_exact(self.sock, n)
+
+    def write(self, b):
+        self.sock.sendall(b)
+
+    def settimeout(self, t):
+        self.sock.settimeout(t)
+
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
+
+
+def _mstr(s):
+    b = s.encode()
+    return struct.pack(">H", len(b)) + b
+
+
+def _mpacket(kind, body):
+    n, rem = len(body), bytearray()
+    while True:
+        byte, n = n % 128, n // 128
+        rem.append(byte | (0x80 if n else 0))
+        if not n:
+            break
+    return bytes([kind]) + bytes(rem) + body
+
+
+class Mqtt:
+    """A minimal MQTT 3.1.1 subscriber (QoS 0)."""
+
+    def __init__(self, cfg, ua):
+        host, port, tr = cfg["mqtt_host"], cfg["mqtt_port"], cfg["mqtt_transport"]
+        if not host:
+            raise NetError("set the broker address first")
+        if tr == "tcp" and cfg["mqtt_pass"] and not is_private(host):
+            raise NetError("a password is only sent over TLS outside your own network; pick TLS")
+        if tr == "wss":
+            self.io = WsStream(WebSocket(f"wss://{host}:{port}{cfg['mqtt_path']}", subprotocol="mqtt", ua=ua))
+        else:
+            self.io = SockStream(_connect(host, port, tr == "tls"))
+        flags, payload = 0x02, _mstr("hoptics-scope-" + base64.b32encode(os.urandom(5)).decode().lower())
+        if cfg["mqtt_user"]:
+            flags |= 0x80
+            payload += _mstr(cfg["mqtt_user"])
+            if cfg["mqtt_pass"]:
+                flags |= 0x40
+                payload += _mstr(cfg["mqtt_pass"])
+        self.io.write(_mpacket(0x10, _mstr("MQTT") + bytes([4, flags]) + struct.pack(">H", 60) + payload))
+        kind, body = self.packet(self.io.read(1)[0])
+        if kind != 0x20 or len(body) < 2 or body[1] != 0:
+            codes = {1: "protocol refused", 2: "client id refused", 3: "broker unavailable", 4: "wrong user name or password", 5: "not allowed"}
+            raise NetError("broker refused: " + codes.get(body[1] if len(body) > 1 else -1, "unexpected answer"))
+        self.io.write(_mpacket(0x82, struct.pack(">H", 1) + _mstr(cfg["mqtt_topic"]) + b"\x00"))
+        self.last_ping = time.time()
+
+    def packet(self, b0):
+        n, mult = 0, 1
+        for _ in range(4):
+            byte = self.io.read(1)[0]
+            n += (byte & 127) * mult
+            mult *= 128
+            if not byte & 128:
+                break
+        else:
+            raise NetError("bad MQTT length")
+        if n > MAX_MSG:
+            while n:                              # skip it
+                k = min(n, 65536)
+                self.io.read(k)
+                n -= k
+            return b0 & 0xF0, None
+        return b0 & 0xF0, self.io.read(n)
+
+    def messages(self, stop):
+        """Yield (topic, payload) until stopped or the link fails."""
+        while not stop.is_set():
+            if time.time() - self.last_ping > 40:
+                self.io.write(b"\xc0\x00")        # PINGREQ
+                self.last_ping = time.time()
+            self.io.settimeout(15)
+            try:
+                b0 = self.io.read(1)[0]           # only a wait for the next packet may time out
+            except (socket.timeout, TimeoutError):
+                continue
+            self.io.settimeout(TIMEOUT)
+            kind, body = self.packet(b0)
+            if kind == 0x90 and body and body[-1] == 0x80:
+                raise NetError("broker refused the subscription (not allowed to read this topic)")
+            if kind != 0x30 or body is None or len(body) < 2:
+                continue
+            tn = struct.unpack(">H", body[:2])[0]
+            yield body[2:2 + tn].decode("utf-8", "replace"), body[2 + tn:]
+
+    def close(self):
+        try:
+            self.io.write(b"\xe0\x00")            # DISCONNECT
+        except Exception:
+            pass
+        self.io.close()
+
+
+# ---------------------------------------------------------------- the worker
+
+def friendly(e):
+    if isinstance(e, socket.gaierror):
+        return "can't find that address (no internet, or a typo?)"
+    if isinstance(e, ssl.SSLCertVerificationError):
+        return "the server's certificate didn't check out"
+    if isinstance(e, ssl.SSLError):
+        return "secure connection failed"
+    if isinstance(e, ConnectionRefusedError):
+        return "connection refused"
+    if isinstance(e, (socket.timeout, TimeoutError)):
+        return "no answer (timed out)"
+    if isinstance(e, OSError):
+        return "network error"
+    return type(e).__name__
+
+
+class Network(threading.Thread):
+    def __init__(self, cfg, ua):
+        super().__init__(daemon=True, name="hoptics-network")
+        self.cfg, self.ua = cfg, ua
+        self.col = Collector(cfg["net_mine"])
+        self.stop = threading.Event()
+        self.conn = None
+
+    def _take(self, payload, topic, budget):
+        if budget[1] >= MAX_RATE:
+            self.col.skip()
+            return
+        budget[1] += 1
+        try:
+            d = parse_item(json.loads(payload), topic)
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            return
+        if d:
+            self.col.add(d)
+
+    def _run_once(self):
+        budget = [int(time.time()), 0]
+        src = self.cfg["net_source"]
+        if src == "corescope":
+            self.conn = ws = WebSocket(self.cfg["net_url"], ua=self.ua)
+            ws.sock.settimeout(180)               # a busy region is never this quiet: treat it as a dead link
+            self.col.status("live")
+            while not self.stop.is_set():
+                m = ws.recv()
+                if budget[0] != int(time.time()):
+                    budget[:] = [int(time.time()), 0]
+                if m is not None:
+                    self._take(m, "", budget)
+        else:
+            self.conn = mq = Mqtt(self.cfg, self.ua)
+            self.col.status("live")
+            for topic, payload in mq.messages(self.stop):
+                if budget[0] != int(time.time()):
+                    budget[:] = [int(time.time()), 0]
+                self._take(payload, topic, budget)
+
+    def run(self):
+        if self.cfg["net_source"] == "off":
+            return
+        backoff = 5
+        while not self.stop.is_set():
+            self.col.status("connecting")
+            started = time.time()
+            try:
+                self._run_once()
+            except Exception as e:                 # network trouble of any kind: report, wait, retry
+                msg = str(e) if isinstance(e, NetError) else friendly(e)
+                self.col.status("failed", msg)
+            finally:
+                if self.conn:
+                    self.conn.close()
+                    self.conn = None
+            if time.time() - started > 120:
+                backoff = 5
+            self.stop.wait(backoff)
+            backoff = min(backoff * 2, 300)
+
+    def shutdown(self):
+        self.stop.set()
+        if self.conn:
+            self.conn.close()

@@ -1,7 +1,7 @@
 """Hoptics Scope background service (openHop plugin runtime).
 
-Fetches weather (NWS) and earthquake (USGS) alerts for the configured area and
-publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+Fetches weather (NWS) and earthquake (USGS) alerts for the configured area,
+optionally follows Hoptics Network (hoptics_scope_net), and publishes both to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
 users can read (GET /api/plugins/runtime). It opens no network port and never
 transmits on the mesh: sending an alert is always a manual button in Scope.
 
@@ -18,7 +18,9 @@ import time
 import urllib.parse
 import urllib.request
 
-VERSION = "0.3.1"
+import hoptics_scope_net as net
+
+VERSION = "0.4.1"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -50,17 +52,21 @@ def fit(s, n=140):
     return (cut or s[: n - 1]) + "\u2026"
 
 
-def load_config():
-    cfg = dict(DEFAULTS)
+def read_raw_config():
     try:
         with open(os.path.join(DATA, "config.json"), encoding="utf-8") as f:
             raw = json.load(f)
-        if isinstance(raw, dict):
-            for k in DEFAULTS:
-                if k in raw:
-                    cfg[k] = raw[k]
-    except (OSError, ValueError):
-        pass
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def load_config(raw=None):
+    cfg = dict(DEFAULTS)
+    raw = read_raw_config() if raw is None else raw
+    for k in DEFAULTS:
+        if k in raw:
+            cfg[k] = raw[k]
     # validate every field; anything odd falls back to the default
     def num(v, lo, hi, d):
         try:
@@ -171,16 +177,26 @@ def main():
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
     os.makedirs(DATA, exist_ok=True)
-    backoff = 0
+    # openHop restarts the service when settings are saved, so the network settings are read once
+    ncfg = net.net_config(read_raw_config())
+    network = net.Network(ncfg, UA)
+    network.start()
+    backoff, snap, next_poll, next_write = 0, None, 0.0, 0.0
     while not _stop:
-        cfg = load_config()
-        snap = poll_once(cfg)
-        write_runtime(snap)
-        backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
-        wait = cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1)
-        end = time.time() + min(wait, 3600)
-        while not _stop and time.time() < end:
-            time.sleep(1)
+        now = time.time()
+        if now >= next_poll:
+            cfg = load_config()
+            snap = poll_once(cfg)
+            backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
+            next_poll = now + min(cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1), 3600)
+            next_write = 0
+        if now >= next_write:
+            snap["network"] = network.col.snapshot(ncfg)
+            snap["updated_net"] = int(now)
+            write_runtime(snap)
+            next_write = now + (5 if ncfg["net_source"] != "off" else 3600)
+        time.sleep(1)
+    network.shutdown()
     return 0
 
 

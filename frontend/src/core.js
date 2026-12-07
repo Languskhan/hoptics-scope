@@ -50,6 +50,7 @@ const ICONS = {
   link: 'M10 14a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-1 1M14 10a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l1-1',
   shield: 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z',
   alerts: 'M12 3l10 18H2zM12 10v5M12 18v.5',
+  network: 'M5 12a7 7 0 0 1 14 0M8.5 12a3.5 3.5 0 0 1 7 0M12 12v9M2 12a10 10 0 0 1 20 0',
   retry: 'M4 4v6h6M20 20v-6h-6M20 9a8 8 0 0 0-14.3-3L4 10M4 15a8 8 0 0 0 14.3 3L20 14',
 };
 export function icon(name, size = 18) {
@@ -101,6 +102,13 @@ export async function api(path, { method = 'GET', body, timeout = 12000 } = {}) 
     if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
     return j && typeof j === 'object' && 'data' in j && 'success' in j ? j.data : j;
   } finally { clearTimeout(timer); }
+}
+
+// openHop replaces the plugin's settings whole, so merge a change into what is saved (alerts and network share them).
+export async function saveConfig(patch) {
+  const cur = await api(`/api/plugins/settings?id=${PLUGIN_ID}`);
+  const config = { ...(cur?.config && typeof cur.config === 'object' ? cur.config : {}), ...patch };
+  return api('/api/plugins/settings', { method: 'POST', body: { id: PLUGIN_ID, restart: true, config } });
 }
 
 // Keep the shared dashboard session alive while Scope is open.

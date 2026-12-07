@@ -1,11 +1,12 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { spark, timeChart, bars, ring, radar } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
+import { networkView } from './network.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -323,7 +324,7 @@ views.settings = (root) => {
     opt('motion', 'Animations', [[true, 'On'], [false, 'Reduced']]),
     opt('tiles', 'Street map on the Doppler map', [[false, 'Off (private)'], [true, 'On']]),
     h('p', { class: 'fine', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet.' }),
-    h('p', { class: 'fine', text: 'Hoptics Scope v0.3.1 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
+    h('p', { class: 'fine', text: 'Hoptics Scope v0.4.1 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
 };
 
 
@@ -388,7 +389,7 @@ views.alerts = (root) => {
       const config = { lat: n(lat, -90, 90), lon: n(lon, -180, 180), radius_km: Math.round((n(rad, 5, 600) ?? 93) / 0.621371), quake_min_mag: n(mag, 1, 9) ?? 3, nws: true, usgs: true, poll_minutes: 5, channel: chn.value.trim().slice(0, 32) || '#alert' };
       if (config.lat == null || config.lon == null) { msg.textContent = 'Enter a valid latitude and longitude.'; return; }
       msg.textContent = 'Saving…';
-      try { await api('/api/plugins/settings', { method: 'POST', body: { id: 'hoptics.scope', restart: true, config } }); msg.textContent = 'Saved. The service restarts and checks for alerts within a minute.'; setTimeout(() => loadAlerts().then(draw), 20000); }
+      try { await saveConfig(config); msg.textContent = 'Saved. The service restarts and checks for alerts within a minute.'; setTimeout(() => loadAlerts().then(draw), 20000); }
       catch (e) { msg.textContent = `Could not save: ${e.message}`; }
     };
     const list = sn?.alerts || [];
@@ -444,13 +445,13 @@ function go(id) { if (location.hash !== `#/${id}`) location.hash = `#/${id}`; el
 function render() {
   cleanup?.(); cleanup = null; closeDrawer();
   current = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'deck';
-  if (!views[current] && current !== 'chat') current = 'deck';
+  if (!views[current] && current !== 'chat' && current !== 'network') current = 'deck';
   nav.querySelectorAll('.nav-i').forEach((a) => a.classList.toggle('on', a.dataset.id === current));
   titleEl.textContent = NAV.find((n) => n[0] === current)[1];
   clear(main);
   const root = h('div', { class: `view v-${current}` });
   main.append(root);
-  cleanup = current === 'chat' ? chatView(root, { drawer }) : views[current](root) || null;
+  cleanup = current === 'chat' ? chatView(root, { drawer }) : current === 'network' ? networkView(root, { drawer, closeDrawer }) : views[current](root) || null;
 }
 function setLive(s) {
   clear(liveDot).append(h('i', { class: 'dot' }), { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', 'signed-out': 'Signed out', idle: 'Idle' }[s] || s);

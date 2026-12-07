@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "hoptics.scope",
   "name": "Hoptics Scope",
-  "version": "0.3.1",
-  "description": "Hoptics Scope: a command deck for your openHop repeater. Doppler map, live traffic, companion chat with Message Detective, and a weather/earthquake alerts desk you send from by hand. Opens no network port.",
+  "version": "0.4.1",
+  "description": "Hoptics Scope: a command deck for your openHop repeater. Doppler map, live traffic, companion chat with Message Detective, a weather/earthquake alerts desk you send from by hand, and Hoptics Network (your region's observers, read-only). Opens no network port.",
   "ui": {
     "type": "application",
     "entry": "ui/index.html"
@@ -21,7 +21,17 @@
       "nws": true,
       "usgs": true,
       "poll_minutes": 5,
-      "channel": "#alert"
+      "channel": "#alert",
+      "net_source": "off",
+      "net_url": "wss://scope.sacmesh.org/ws",
+      "mqtt_host": "",
+      "mqtt_port": 8883,
+      "mqtt_transport": "tls",
+      "mqtt_path": "/mqtt",
+      "mqtt_user": "",
+      "mqtt_pass": "",
+      "mqtt_topic": "meshcore/+/+/packets",
+      "net_mine": []
     }
   }
 }
