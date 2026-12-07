@@ -4,9 +4,16 @@ A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeate
 
 - **Command Deck:** repeater health, traffic, noise floor, packet mix and drop reasons. Every tile opens a deeper view.
 - **Doppler map:** your neighbours on a zoomable map with a radar sweep. Live packets travel their real paths as LoRa chirps shaped by your radio settings (SF, bandwidth, coding rate).
-- **Live Traffic:** every packet with filters, and a plain-English story of what happened to it.
+- **Live Traffic:** a live list of packets your repeater hears, with filters and a plain-English story for each one.
 - **Chat with Message Detective:** channels and DMs through your companion. Each sent message shows whether it went out, how many repeaters passed it on, and whether it was delivered, with Retry as flood.
 - **Alerts desk:** National Weather Service alerts and USGS earthquakes for your area. New alerts pop up ready to send to your alert channel. Nothing is ever sent automatically.
+
+## Requirements
+
+- An openHop Repeater with the Plugins page (System > Plugins).
+- Your repeater's location set in openHop (for the map, distances and alerts).
+- A companion set up in openHop (for Chat and Message Detective).
+- Internet on the Pi (for weather and earthquake alerts) and in your browser (only if you turn on the street map).
 
 ## Install
 
@@ -35,7 +42,7 @@ You must be signed in to the openHop dashboard; Scope uses the same login.
 - The page loads nothing from the internet (strict content policy), except OpenStreetMap pictures if you turn the street map on.
 - The alerts service opens **no network port**. It writes its results where only signed-in openHop users can read them.
 - Mesh names and messages are always shown as plain text, never run as code.
-- Companion commands are allow-listed: Scope cannot export keys, reboot, or change radio settings.
+- Companion commands are allow-listed: chat, contacts, channels, device time and stats, adverts, traces and route reset only. Scope cannot export keys, reboot, or change radio settings through the companion.
 - The service uses only the Python standard library.
 
 Tip: in openHop, set your companion's `bind_address` to `127.0.0.1` so devices on your Wi-Fi can't reach its unauthenticated TCP port. Scope keeps working.
@@ -44,6 +51,7 @@ Tip: in openHop, set your companion's `bind_address` to `127.0.0.1` so devices o
 
 ```
 cd frontend && npm install && node build.mjs && cd ..
+pip install build
 python3 -m build --wheel
 ```
 
