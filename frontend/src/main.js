@@ -1,12 +1,13 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { spark, timeChart, bars, ring, radar } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
+import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -88,59 +89,241 @@ function tile({ label, value, unit, sub, tone = 'c1', sparkVals, onClick, hint }
 // ---------- views ----------
 const views = {};
 
-views.deck = (root) => {
-  const st = state.stats, cfg = st?.config || {}, rep = cfg.repeater || {};
-  const nb = neighbours();
-  const drops = st ? (st.dropped_count / Math.max(1, st.rx_count)) * 100 : null;
-  const nv = noiseVerdict(st?.noise_floor_dbm, state.noiseBase);
-  const hero = h('section', { class: 'hero glass' },
-    h('div', { class: 'hero-l' },
-      h('div', { class: 'eyebrow', text: 'Repeater' }),
-      h('h1', { class: 'hero-name', text: cfg.node_name || '—' }),
-      h('div', { class: 'chips' },
-        h('span', { class: 'chip c1', text: (rep.mode || 'forward').toUpperCase() }),
-        h('span', { class: 'chip', text: `#${short(st?.local_hash, 6)}` }),
-        h('span', { class: 'chip', text: `Up ${dur(st?.uptime_seconds)}` }),
-        rep.max_flood_hops ? h('span', { class: 'chip', text: `Max ${rep.max_flood_hops} hops` }) : null),
-      h('div', { class: 'hero-stats' },
-        stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Neighbours', num(nb.length)), stat('Zero-hop', num(nb.filter((n) => n.zero).length))),
-      h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), ` RF is ${nv.label.toLowerCase()} at ${num(st?.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
-    h('button', { class: 'hero-r', type: 'button', onclick: () => go('nodes'), 'aria-label': 'Open the scope' }, radar(nb.map((n) => ({ ...n })), { size: 300, sweep: prefs.get('motion') }), h('span', { class: 'hero-r-l', text: 'Open scope' })));
+// ---------- Command Deck: a dashboard of widgets you can move, resize, hide and add ----------
+const SIZES = { s: 'Small', m: 'Medium', l: 'Half', xl: 'Wide', full: 'Full' };
+const LAYOUT_KEY = 'hoptics.scope.deck';
+const sizeBtn = { s: 'S', m: 'M', l: 'L', xl: 'XL', full: 'Full' };
+let deckEditing = false;
+let deckRefresh = null;
+let sharedLayout = null;           // "default for everyone", saved in the plugin settings
 
-  const grid = h('section', { class: 'tiles' });
-  const mbox = h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'Traffic' }), h('span', { class: 'muted', text: 'Received, sent and dropped per minute' })),
-    ranged(async (hrs) => { const m = await metrics(hrs); return timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }));
-  const nbox = h('section', { class: 'card glass clickable-card', onclick: (e) => { if (!e.target.closest('.seg')) noiseDrawer(); } }, h('header', { class: 'card-h' }, h('h3', { text: 'Noise floor' }), h('span', { class: `pill ${nv.tone}`, text: nv.label })),
+function card(title, sub, ...kids) {
+  return h('div', { class: 'w-card' }, h('header', { class: 'card-h' }, h('h3', { text: title }), sub ? (typeof sub === 'string' ? h('span', { class: 'muted', text: sub }) : sub) : null), ...kids);
+}
+function tileW(build) {
+  return (el, ctx) => { const t = build(ctx); el.append(t); };
+}
+const W = {
+  hero: { title: 'Repeater', desc: 'Your repeater at a glance with its radar.', sizes: ['xl', 'full'], size: 'full', render: (el, { st, nb, nv }) => {
+    const cfg = st?.config || {}, rep = cfg.repeater || {};
+    el.append(h('section', { class: 'hero' },
+      h('div', { class: 'hero-l' },
+        h('div', { class: 'eyebrow', text: 'Repeater' }),
+        h('h1', { class: 'hero-name', text: cfg.node_name || '—' }),
+        h('div', { class: 'chips' },
+          h('span', { class: 'chip c1', text: (rep.mode || 'forward').toUpperCase() }),
+          h('span', { class: 'chip', text: `#${short(st?.local_hash, 6)}` }),
+          h('span', { class: 'chip', text: `Up ${dur(st?.uptime_seconds)}` }),
+          rep.max_flood_hops ? h('span', { class: 'chip', text: `Max ${rep.max_flood_hops} hops` }) : null),
+        h('div', { class: 'hero-stats' },
+          stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Neighbours', num(nb.length)), stat('Zero-hop', num(nb.filter((n) => n.zero).length))),
+        h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), ` RF is ${nv.label.toLowerCase()} at ${num(st?.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
+      h('button', { class: 'hero-r', type: 'button', onclick: () => go('nodes'), 'aria-label': 'Open the scope' }, radar(nb.map((n) => ({ ...n })), { size: 300, sweep: prefs.get('motion') }), h('span', { class: 'hero-r-l', text: 'Open scope' }))));
+  } },
+  heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(st?.rx_per_hour), sparkVals: sv(m1, 'rx_count'), sub: 'Packets this repeater received', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet the radio decoded, including ones it chose not to repeat.') })) },
+  fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') })) },
+  drops: { title: 'Drop rate', desc: 'Share of packets not repeated.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => { const d = st ? (st.dropped_count / Math.max(1, st.rx_count)) * 100 : null; return tile({ label: 'Drop rate', value: num(d, 1), unit: '%', tone: d > 40 ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: `${num(st?.dropped_count)} dropped of ${num(st?.rx_count)}`, onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Drops are usually healthy: duplicates already sent, packets past the hop limit, or ones that score too low. A sudden jump is worth a look.') }); }) },
+  signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa decodes below 0 dB; above +5 dB is a strong link.', ' dB') })) },
+  neigh: { title: 'Neighbours', desc: 'MeshCore nodes your repeater hears.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb, m1 }) => tile({ label: 'Neighbours', value: num(nb.length), tone: 'c1', sparkVals: sv(m1, 'neighbor_count'), sub: `${nb.filter((n) => n.repeater).length} repeaters · ${nb.filter((n) => n.zero).length} heard directly`, onClick: () => go('nodes') })) },
+  noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
+  traffic: { title: 'Traffic chart', desc: 'Received, sent and dropped over time.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => el.append(card('Traffic', 'Received, sent and dropped per minute',
+    ranged(async (hrs) => { const m = await metrics(hrs); return timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }))) },
+  noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => { const c = card('Noise floor', h('span', { class: `pill ${nv.tone}`, text: nv.label }),
     ranged(async (hrs) => { const d = await noiseHist(hrs); return timeChart([{ name: 'Noise', color: C.c3, points: (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]) }], { unit: ' dBm', height: 200 }); }, [1, 6, 24], 6));
-  const mix = h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Packet mix · 24h' }), h('span', { class: 'muted', text: 'Tap a bar to filter live traffic' })), h('div', { class: 'skel' }));
-  const why = h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Why packets were dropped · 24h' })), h('div', { class: 'skel' }));
-  const hw = state.hw;
-  const pi = h('section', { class: 'card glass clickable-card', onclick: () => go('system') }, h('header', { class: 'card-h' }, h('h3', { text: 'Pi health' }), h('span', { class: 'tile-go' }, icon('arrow', 14))),
+    c.classList.add('clickable-card'); c.addEventListener('click', (e) => { if (!e.target.closest('.seg')) noiseDrawer(); }); el.append(c); } },
+  mix: { title: 'Packet mix', desc: 'Packet types in the last 24 hours.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const c = card('Packet mix · 24h', 'Tap a bar to filter live traffic', h('div', { class: 'skel' })); el.append(c);
+    pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
+  why: { title: 'Drop reasons', desc: 'Why packets were not repeated, 24 hours.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const c = card('Why packets were dropped · 24h', null, h('div', { class: 'skel' })); el.append(c);
+    pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.drop_reasons || []).sort((a, b) => b.count - a.count).map((d) => ({ label: dropLabel(d.reason), value: d.count, tone: 'bad', onClick: () => dropDrawer(d.reason, d.count) })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
+  pi: { title: 'Pi health', desc: 'CPU, memory and temperature of the Pi.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const hw = state.hw; const c = card('Pi health', h('span', { class: 'tile-go' }, icon('arrow', 14)),
     h('div', { class: 'rings' },
       ring((hw?.cpu?.usage_percent || 0) / 100, { label: `${num(hw?.cpu?.usage_percent)}%`, sub: 'CPU', tone: (hw?.cpu?.usage_percent || 0) > 80 ? 'bad' : 'c1' }),
       ring((hw?.memory?.usage_percent || 0) / 100, { label: `${num(hw?.memory?.usage_percent)}%`, sub: 'Memory', tone: 'c2' }),
-      ring(Math.min(1, (hw?.temperatures?.cpu_thermal || 0) / 85), { label: `${num(hw?.temperatures?.cpu_thermal)}°`, sub: 'CPU °C', tone: (hw?.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'c3' })));
-  root.append(hero, grid, h('div', { class: 'cards' }, mbox, nbox, mix, why, pi));
-
-  // tiles with 1h sparklines
-  metrics(1).then((m) => {
-    clear(grid);
-    const sv = (t) => series(m, t).map((p) => p[1]);
-    grid.append(
-      tile({ label: 'Heard / hour', value: num(st?.rx_per_hour), sparkVals: sv('rx_count'), sub: 'Packets this repeater received', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet the radio decoded, including ones it chose not to repeat.') }),
-      tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv('tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') }),
-      tile({ label: 'Drop rate', value: num(drops, 1), unit: '%', tone: drops > 40 ? 'warn' : 'c3', sparkVals: sv('drop_count'), sub: `${num(st?.dropped_count)} dropped of ${num(st?.rx_count)}`, onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Drops are usually healthy: duplicates already sent, packets past the hop limit, or ones that score too low. A sudden jump is worth a look.') }),
-      tile({ label: 'Signal', value: num(avgOf(sv('avg_snr')), 1), unit: 'dB SNR', tone: 'good', sparkVals: sv('avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv('avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa decodes below 0 dB; above +5 dB is a strong link.', ' dB') }),
-      tile({ label: 'Neighbours', value: num(nb.length), tone: 'c1', sparkVals: sv('neighbor_count'), sub: `${nb.filter((n) => n.repeater).length} repeaters · ${nb.filter((n) => n.zero).length} heard directly`, onClick: () => go('nodes') }),
-      tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer }));
-  }).catch(() => { clear(grid).append(h('div', { class: 'empty', text: 'Metrics are not available on this openHop version.' })); });
-
-  pktStats(24).then((p) => {
-    clear(mix).append(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } }))));
-    mix.prepend(h('header', { class: 'card-h' }, h('h3', { text: 'Packet mix · 24h' }), h('span', { class: 'muted', text: 'Tap a bar to filter live traffic' })));
-    clear(why).append(h('header', { class: 'card-h' }, h('h3', { text: 'Why packets were dropped · 24h' })), bars((p?.drop_reasons || []).sort((a, b) => b.count - a.count).map((d) => ({ label: dropLabel(d.reason), value: d.count, tone: 'bad', onClick: () => dropDrawer(d.reason, d.count) }))));
-  }).catch(() => {});
+      ring(Math.min(1, (hw?.temperatures?.cpu_thermal || 0) / 85), { label: tempText(hw?.temperatures?.cpu_thermal), sub: 'CPU temp', tone: (hw?.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'c3' })));
+    c.classList.add('clickable-card'); c.addEventListener('click', () => go('system')); el.append(c); } },
+  clock: { live: true, title: 'Clock', desc: 'A big clock with date and repeater uptime. Good on a wall display.', sizes: ['s', 'm', 'l'], size: 'm', render: (el, { st }) => {
+    const t = h('b', { class: 'bigclock' }), d = h('span', { class: 'muted' });
+    const tick = () => { const now = new Date(); t.textContent = fmtTime(now, false); d.textContent = `${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} · repeater up ${dur(st?.uptime_seconds)}`; };
+    tick(); const iv = setInterval(tick, 1000);
+    el.append(h('div', { class: 'w-card clockw' }, t, d)); return () => clearInterval(iv);
+  } },
+  packets: { live: true, title: 'Latest packets', desc: 'The newest packets your repeater heard, live.', sizes: ['m', 'l', 'xl', 'full'], size: 'l', render: (el) => {
+    const list = h('div', { class: 'mini-list' });
+    const row = (p) => h('button', { class: 'mini-row', type: 'button', onclick: () => packetDrawer(p) }, h('span', { class: 'mono dim', text: clock(p.timestamp) }), h('span', { class: `tag k-${PAYLOAD_KEY[p.type] || 'raw'}`, text: typeName(p.type) }), h('span', { class: 'mono', text: `${num(p.snr, 1)} dB` }),
+      h('span', null, p.transmitted ? h('span', { class: 'pill good sm', text: 'Forwarded' }) : p.is_duplicate ? h('span', { class: 'pill sm', text: 'Duplicate' }) : h('span', { class: 'pill sm', text: 'Heard' })));
+    const paint = () => clear(list).append(...(feed.state.packets.length ? feed.state.packets.slice(0, 8).map(row) : [h('div', { class: 'empty', text: 'Waiting for packets…' })]));
+    paint(); const un = feed.on('packet', paint), un2 = feed.on('seed', paint);
+    el.append(card('Latest packets', h('button', { class: 'linkish', type: 'button', onclick: () => go('live'), text: 'All traffic' }), list)); return () => { un(); un2(); };
+  } },
+  map: { live: true, title: 'Mini map', desc: 'The Doppler map of your neighbours (and Meshtastic nodes).', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { st, nb }) => {
+    const rep = st?.config?.repeater || {};
+    if (!rep.latitude || !rep.longitude) { el.append(card('Map', null, h('div', { class: 'empty', text: 'Set your repeater location in openHop to see the map.' }))); return null; }
+    const mp = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: st?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) });
+    el.append(card('Map', h('button', { class: 'linkish', type: 'button', onclick: () => go('nodes'), text: 'Open full map' }), h('div', { class: 'mini-map' }, mp))); return () => mp.destroy?.();
+  } },
+  alerts: { title: 'Alerts', desc: 'Active weather and earthquake alerts for your area.', sizes: ['m', 'l', 'xl'], size: 'm', render: (el) => {
+    const sn = service.st.snap, list = sn?.alerts || [];
+    el.append(card(`Alerts · ${list.length}`, h('button', { class: 'linkish', type: 'button', onclick: () => go('alerts'), text: 'Alerts desk' }),
+      list.length ? h('div', { class: 'mini-list' }, list.slice(0, 4).map((a) => h('button', { class: 'mini-row', type: 'button', onclick: () => alertDrawer(a) }, h('span', { class: 'tag', text: a.source }), h('b', { text: a.title }), h('small', { class: 'dim', text: (a.area || '').slice(0, 40) }))))
+        : h('div', { class: 'empty', text: sn ? 'All clear for your area.' : 'Waiting for the service…' })));
+  } },
+  network: { title: 'Hoptics Network', desc: "What your region's observers hear.", sizes: ['m', 'l', 'xl'], size: 'm', render: (el) => {
+    const n = service.st.snap?.network, on = n && n.settings?.net_source !== 'off';
+    const rec = n?.recent || [], here = new Set(feed.state.packets.map((p) => String(p.packet_hash || '').toUpperCase().slice(0, 16)));
+    el.append(card('Hoptics Network', h('button', { class: 'linkish', type: 'button', onclick: () => go('network'), text: 'Open' }),
+      on ? h('div', { class: 'mini-stats' }, mini('Status', { live: 'Live', connecting: 'Connecting', failed: 'Not connected' }[n.state] || n.state), mini('Observers', num(n.observers?.length)), mini('Packets', num(n.unique)), mini('Your repeater heard', rec.length ? `${Math.round((rec.filter((r) => here.has(r.hash)).length / rec.length) * 100)}%` : '—'))
+        : h('div', { class: 'empty', text: 'Off. Pick a source on the Network page.' })));
+  } },
+  mtnode: { title: 'Meshtastic node', desc: 'Your Meshtastic node: battery, channel use, nodes heard.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => {
+    const m = mt.snap(), live = m && m.state === 'live';
+    const me = (m?.nodes || []).find((n) => n.n === m?.my?.num) || {};
+    const hour = (m?.nodes || []).filter((n) => n.n !== m?.my?.num && n.last && Date.now() / 1000 - n.last < 3600).length;
+    el.append(card(live ? (m.my.long || 'Meshtastic node') : 'Meshtastic node', h('span', { class: `pill ${live ? 'good' : 'mute'}` }, h('i', { class: 'dot' }), live ? `${m.lora?.preset || ''} ${m.lora?.region || ''}`.trim() || 'Connected' : m?.settings?.mt_mode && m.settings.mt_mode !== 'off' ? 'Not connected' : 'Off'),
+      live ? h('div', { class: 'rings sm' },
+        ring(me.bat > 100 ? 1 : (me.bat || 0) / 100, { label: me.bat > 100 ? 'USB' : `${num(me.bat)}%`, sub: 'Battery', tone: me.bat < 20 ? 'bad' : 'good', size: 92 }),
+        ring(Math.min(1, (me.cu || 0) / 50), { label: `${num(me.cu, 1)}%`, sub: 'Channel use', tone: 'c1', size: 92 }),
+        ring(Math.min(1, hour / 50), { label: num(hour), sub: 'Heard this hour', tone: 'c3', size: 92 }))
+        : h('div', { class: 'empty' }, h('p', { text: 'Connect a Meshtastic node over USB or Wi-Fi to see it here.' }), h('button', { class: 'btn sm', type: 'button', onclick: () => go('meshtastic'), text: 'Set up Meshtastic' }))));
+    if (live) el.lastChild.classList.add('clickable-card'), el.lastChild.addEventListener('click', () => go('meshtastic'));
+    return service.quick(true);
+  } },
+  mtnodes: { title: 'Meshtastic nodes', desc: 'Meshtastic nodes heard most recently.', sizes: ['m', 'l', 'xl'], size: 'm', render: (el) => {
+    const m = mt.snap(), list = (m?.nodes || []).filter((n) => n.n !== m?.my?.num).sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 7);
+    el.append(card('Meshtastic nodes', h('button', { class: 'linkish', type: 'button', onclick: () => go('meshtastic'), text: 'All nodes' }),
+      list.length ? h('div', { class: 'mini-list' }, list.map((n) => h('div', { class: 'mini-row' }, h('i', { class: `dot t-${linkQuality(n.snr).tone}` }), h('b', { text: n.long || n.short || n.id }), h('span', { class: 'mono dim', text: n.snr != null ? `${num(n.snr, 1)} dB` : '' }), h('span', { class: 'dim', text: ago(n.last) }))))
+        : h('div', { class: 'empty', text: m && m.state === 'live' ? 'No other nodes yet.' : 'Meshtastic is not connected.' })));
+    return service.quick(true);
+  } },
+  mtchat: { title: 'Meshtastic chat', desc: 'Read and send on Meshtastic right from the deck.', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return mtChatView(box, { drawer, compact: true }); } },
+  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true }); } },
 };
+const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['noisechart', 'l'], ['mix', 'l'], ['why', 'l'], ['pi', 'l']];
+const sv = (m, t) => series(m, t).map((p) => p[1]);
+const fmtTime = (d, secs) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined });
+const tempText = (c) => (c == null ? '—' : prefs.get('temp') === 'F' ? `${num(c * 9 / 5 + 32)}°F` : `${num(c)}°C`);
+
+function cleanLayout(l) {
+  if (!Array.isArray(l)) return null;
+  const out = [], seen = new Set();
+  for (const it of l.slice(0, 40)) {
+    const id = Array.isArray(it) ? it[0] : it?.id, size = Array.isArray(it) ? it[1] : it?.size;
+    if (typeof id !== 'string' || !W[id] || seen.has(id)) continue;
+    seen.add(id); out.push([id, W[id].sizes.includes(size) ? size : W[id].size]);
+  }
+  return out.length ? out : null;
+}
+function getLayout() {
+  let l = null;
+  try { l = cleanLayout(JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null')); } catch { /* blocked */ }
+  if (l) return l;
+  l = cleanLayout(sharedLayout) || DEFAULT_LAYOUT.slice();
+  const m = mt.snap();
+  if (!cleanLayout(sharedLayout) && m && m.settings?.mt_mode !== 'off') l.splice(l.length - 4, 0, ['mtnode', 'l'], ['mtchat', 'l']);
+  return l;
+}
+function setLayout(l) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch { /* blocked */ } }
+
+views.deck = (root) => {
+  const st = state.stats;
+  const ctx = { st, nb: neighbours(), nv: noiseVerdict(st?.noise_floor_dbm, state.noiseBase), m1: null };
+  const cleanups = new Map();      // widget id -> its cleanup
+  const grid = h('div', { class: `deck${deckEditing ? ' editing' : ''}` });
+  const bar = h('div', { class: 'deck-bar' });
+  root.append(bar, grid);
+  let layout = getLayout();
+  let dragId = null;
+
+  function paintBar() {
+    clear(bar).append(...(deckEditing ? [
+      h('span', { class: 'deck-hint', text: 'Drag widgets to move them, or use the arrows. Pick a size, or hide what you don\'t need.' }),
+      h('button', { class: 'btn', type: 'button', onclick: addDrawer }, icon('plus', 16), 'Add widget'),
+      h('button', { class: 'btn ghost', type: 'button', onclick: () => { layout = (cleanLayout(sharedLayout) || DEFAULT_LAYOUT).slice(); save(); paint(); }, text: 'Reset' }),
+      h('button', { class: 'btn ghost', type: 'button', onclick: shareLayout, title: 'Browsers that have not customised their own deck will start with this one' }, 'Make this the default for everyone'),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => { deckEditing = false; render(); }, text: 'Done' })]
+      : [h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { deckEditing = true; render(); } }, icon('edit', 14), 'Customize'),
+        h('button', { class: 'btn ghost sm', type: 'button', onclick: kiosk }, icon('full', 14), 'Wall display')]));
+  }
+  function save() { setLayout(layout); }
+  async function shareLayout() {
+    try { await saveConfig({ deck_layout: layout }, { restart: false }); sharedLayout = layout; toast('Saved as the default for everyone.'); }
+    catch (e) { toast(`Could not save: ${e.message}`); }
+  }
+  function move(id, d) { const i = layout.findIndex((x) => x[0] === id), j = i + d; if (i < 0 || j < 0 || j >= layout.length) return; [layout[i], layout[j]] = [layout[j], layout[i]]; save(); paint(); }
+  function resize(id, sz) { const it = layout.find((x) => x[0] === id); if (it) { it[1] = sz; save(); paint(); } }
+  function hide(id) { layout = layout.filter((x) => x[0] !== id); save(); paint(); }
+  function addDrawer() {
+    const shown = new Set(layout.map((x) => x[0]));
+    const avail = Object.entries(W).filter(([id]) => !shown.has(id));
+    drawer('Add a widget', h('div', null,
+      avail.length ? h('div', { class: 'portlist' }, avail.map(([id, w]) => h('button', { class: 'portrow', type: 'button', onclick: () => { layout.push([id, w.size]); save(); closeDrawer(); paint(); } }, icon('plus', 16), h('span', null, h('b', { text: w.title }), h('small', { text: w.desc })))))
+        : h('div', { class: 'empty', text: 'Every widget is already on your deck.' })));
+  }
+  function frameW(id, size) {
+    const w = W[id];
+    const el = h('div', { class: `widget w-${size}`, 'data-id': id });
+    if (deckEditing) {
+      el.draggable = true;
+      el.addEventListener('dragstart', (e) => { dragId = id; el.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', id); } catch { /* some browsers */ } });
+      el.addEventListener('dragend', () => { el.classList.remove('dragging'); dragId = null; grid.querySelectorAll('.drop-before').forEach((x) => x.classList.remove('drop-before')); });
+      el.addEventListener('dragover', (e) => { if (!dragId || dragId === id) return; e.preventDefault(); el.classList.add('drop-before'); });
+      el.addEventListener('dragleave', () => el.classList.remove('drop-before'));
+      el.addEventListener('drop', (e) => {
+        e.preventDefault(); el.classList.remove('drop-before');
+        if (!dragId || dragId === id) return;
+        const from = layout.findIndex((x) => x[0] === dragId); const item = layout.splice(from, 1)[0];
+        layout.splice(layout.findIndex((x) => x[0] === id), 0, item); save(); paint();
+      });
+      el.append(h('div', { class: 'w-tools' },
+        h('span', { class: 'w-grip', title: 'Drag to move' }, icon('grip', 16)), h('b', { text: w.title }),
+        h('div', { class: 'seg xs' }, w.sizes.map((sz) => h('button', { type: 'button', class: sz === size ? 'on' : '', title: SIZES[sz], onclick: () => resize(id, sz), text: sizeBtn[sz] }))),
+        h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Move earlier', onclick: () => move(id, -1) }, icon('up', 14)),
+        h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Move later', onclick: () => move(id, 1) }, icon('down', 14)),
+        h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': `Hide ${w.title}`, onclick: () => hide(id) }, icon('close', 14))));
+    }
+    const body = h('div', { class: 'w-body' });
+    el.append(body);
+    drop(id);
+    try { const c = w.render(body, ctx); if (typeof c === 'function') cleanups.set(id, c); }
+    catch (e) { body.append(h('div', { class: 'empty', text: `Couldn't draw this widget: ${e.message}` })); }
+    return el;
+  }
+  function drop(id) { const c = cleanups.get(id); if (c) { cleanups.delete(id); try { c(); } catch { /* ignore */ } } }
+  function dropAll() { [...cleanups.keys()].forEach(drop); }
+  // redraw some widgets in place, leaving the others (and anything being typed) alone
+  function refresh(ids) {
+    if (deckEditing || !root.isConnected) return;
+    for (const [id, size] of layout) {
+      if ((ids && !ids.includes(id)) || (!ids && W[id].live)) continue;
+      const old = grid.querySelector(`.widget[data-id="${id}"]`);
+      if (old && !old.contains(document.activeElement)) old.replaceWith(frameW(id, size));
+    }
+  }
+  function paint() {
+    dropAll();
+    grid.className = `deck${deckEditing ? ' editing' : ''}`;
+    clear(grid).append(...layout.map(([id, size]) => frameW(id, size)));
+    if (!layout.length) grid.append(h('div', { class: 'empty big w-full', text: 'Your deck is empty. Press Customize, then Add widget.' }));
+    paintBar();
+  }
+  metrics(1).then((m) => { ctx.m1 = m; refresh(['heard', 'fwd', 'drops', 'signal', 'neigh']); }).catch(() => {});
+  paint();
+  let lastSvc = 0;
+  const unSvc = service.on('change', () => { if (Date.now() - lastSvc < 10000) return; lastSvc = Date.now(); refresh(['mtnode', 'mtnodes', 'alerts', 'network']); });
+  deckRefresh = () => {                      // called by the shell when repeater stats refresh
+    Object.assign(ctx, { st: state.stats, nb: neighbours(), nv: noiseVerdict(state.stats?.noise_floor_dbm, state.noiseBase) });
+    metrics(1).then((m) => { ctx.m1 = m; refresh(); }).catch(() => refresh());
+  };
+  return () => { unSvc(); deckRefresh = null; dropAll(); };
+};
+function kiosk() {
+  document.documentElement.classList.add('kiosk');
+  try { document.documentElement.requestFullscreen?.().catch(() => {}); } catch { /* not allowed */ }
+  toast('Wall display: press Esc or the × in the corner to leave.');
+}
+function leaveKiosk() { document.documentElement.classList.remove('kiosk'); try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* ignore */ } }
+const toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
+let toastT = 0;
+function toast(t) { toastEl.textContent = t; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 3500); }
 const avgOf = (a) => { const v = a.filter((x) => x != null && x !== 0 && isFinite(x)); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
 const stat = (l, v) => h('div', { class: 'hstat' }, h('b', { text: v }), h('span', { text: l }));
 
@@ -257,9 +440,9 @@ views.nodes = (root) => {
   const scope = h('section', { class: 'card glass scope-card' },
     h('header', { class: 'card-h' }, h('h3', { text: 'Doppler map' }), h('span', { class: 'muted', text: `${withLoc.length} of ${nb.length} neighbours placed · scroll or pinch to zoom, drag to move` })),
     rep.latitude && rep.longitude
-      ? (mapEl = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: nb, radio: state.stats?.config?.radio, onNode: nodeDrawer }))
+      ? (mapEl = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: state.stats?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) }))
       : h('div', { class: 'empty big', text: 'Set your repeater location in openHop to see the map.' }),
-    h('div', { class: 'legend row' }, legend('good', 'SNR ≥ 0 dB'), legend('warn', '−7 to 0 dB'), legend('bad', 'below −7 dB'), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'),
+    h('div', { class: 'legend row' }, legend('good', 'SNR ≥ 0 dB'), legend('warn', '−7 to 0 dB'), legend('bad', 'below −7 dB'), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'), mtMapNodes(mt.snap()).length ? h('div', { class: 'lg' }, h('i', { class: 'tri' }), 'Meshtastic') : null,
       prefs.get('tiles') ? null : h('button', { class: 'linkish', type: 'button', onclick: () => go('settings'), text: 'Turn on street map' })));
   const list = h('section', { class: 'card glass' });
   const cols = [['name', 'Name'], ['type', 'Type'], ['snr', 'SNR'], ['rssi', 'RSSI'], ['km', 'Distance'], ['deg', 'Bearing'], ['last', 'Last heard'], ['adverts', 'Adverts']];
@@ -297,6 +480,35 @@ function nodeDrawer(n) {
       h('button', { class: 'btn ghost', type: 'button', onclick: () => navigator.clipboard?.writeText(n.pk) }, icon('copy'), 'Copy key'))));
 }
 
+
+// ---------- chat: MeshCore and Meshtastic, side by side or one at a time ----------
+views.chat = (root) => {
+  const layouts = [['both', 'Both'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']];
+  let lay = prefs.get('chatLayout') || 'both';
+  const bar = h('div', { class: 'deck-bar' });
+  const box = h('div');
+  root.append(bar, box);
+  let undo = [];
+  function paint() {
+    undo.forEach((f) => f?.()); undo = [];
+    clear(bar).append(h('div', { class: 'seg' }, layouts.map(([v, l]) => h('button', { type: 'button', class: lay === v ? 'on' : '', onclick: () => { lay = v; prefs.set('chatLayout', v); paint(); } }, l))),
+      h('span', { class: 'muted', text: lay === 'both' ? 'Each box sends on its own mesh.' : '' }));
+    clear(box);
+    if (lay === 'both') {
+      const a = h('div', { class: 'chatcol' }), b = h('div', { class: 'chatcol' });
+      box.append(h('div', { class: 'chat-duo' }, a, b));
+      undo.push(chatView(a, { drawer, compact: true }), mtChatView(b, { drawer, compact: true }));
+    } else {
+      const c = h('div');
+      box.append(c);
+      undo.push(lay === 'meshcore' ? chatView(c, { drawer }) : mtChatView(c, { drawer }));
+    }
+  }
+  paint();
+  return () => undo.forEach((f) => f?.());
+};
+views.meshtastic = (root) => meshtasticView(root, { drawer, closeDrawer, home: () => state.stats?.config?.repeater, goChat: (which) => { prefs.set('chatLayout', prefs.get('chatLayout') === 'meshcore' ? 'meshtastic' : prefs.get('chatLayout') || 'both'); go('chat'); } });
+
 // ---------- system ----------
 views.system = (root) => {
   const hw = state.hw || {};
@@ -318,13 +530,29 @@ views.system = (root) => {
 };
 
 views.settings = (root) => {
-  const opt = (k, label, choices) => h('div', { class: 'setting' }, h('span', { text: label }), h('div', { class: 'seg' }, choices.map(([v, l]) => h('button', { type: 'button', class: prefs.get(k) === v ? 'on' : '', text: l, onclick: () => { prefs.set(k, v); applyPrefs(); render(); } }))));
-  root.append(h('section', { class: 'card glass narrow' }, h('header', { class: 'card-h' }, h('h3', { text: 'Settings' })),
-    opt('units', 'Distance units', [['mi', 'Miles'], ['km', 'Kilometres']]),
-    opt('motion', 'Animations', [[true, 'On'], [false, 'Reduced']]),
-    opt('tiles', 'Street map on the Doppler map', [[false, 'Off (private)'], [true, 'On']]),
-    h('p', { class: 'fine', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet.' }),
-    h('p', { class: 'fine', text: 'Hoptics Scope v0.5.1 · by Bluffs · MIT licence. Settings are saved in this browser only.' })));
+  const opt = (k, label, choices, note) => h('div', { class: 'setting' }, h('span', null, label, note ? h('small', { class: 'muted', text: note }) : null), h('div', { class: 'seg' }, choices.map(([v, l]) => h('button', { type: 'button', class: (prefs.get(k) ?? choices[0][0]) === v ? 'on' : '', text: l, onclick: () => { prefs.set(k, v); applyPrefs(); render(); } }))));
+  root.append(h('div', { class: 'cards' },
+    h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Look' })),
+      opt('accent', 'Accent colour', [['cyan', 'Cyan'], ['mint', 'Mint'], ['violet', 'Violet'], ['amber', 'Amber'], ['red', 'Night red']], 'Night red keeps your night vision'),
+      opt('density', 'Spacing', [['comfy', 'Comfortable'], ['compact', 'Compact']]),
+      opt('text', 'Text size', [['normal', 'Normal'], ['large', 'Large']]),
+      opt('motion', 'Animations', [[true, 'On'], [false, 'Reduced']]),
+      opt('clock24', 'Clock', [[false, '12-hour'], [true, '24-hour']])),
+    h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Units and maps' })),
+      opt('units', 'Distance', [['mi', 'Miles'], ['km', 'Kilometres']]),
+      opt('temp', 'Temperature', [['C', '°C'], ['F', '°F']]),
+      opt('tiles', 'Street map on the maps', [[false, 'Off (private)'], [true, 'On']], 'Loads map pictures from OpenStreetMap'),
+      opt('mtOnMap', 'Meshtastic nodes on the Scope map', [[true, 'Show'], [false, 'Hide']])),
+    h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
+      opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),
+      opt('sound', 'Sound for new messages', [['off', 'Off'], ['dm', 'Direct only'], ['all', 'All messages']], 'A soft chime while Scope is open'),
+      opt('refresh', 'Dashboard refresh', [[30, '30 s'], [15, '15 s'], [60, '60 s']])),
+    h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Dashboard' })),
+      h('p', { class: 'fine', text: 'Press Customize on the Command Deck to move, resize, hide and add widgets. Your layout is saved in this browser; "Make this the default for everyone" shares it with other browsers that haven\'t customised theirs.' }),
+      h('div', { class: 'row gap' }, h('button', { class: 'btn', type: 'button', onclick: () => { deckEditing = true; go('deck'); } }, icon('edit', 16), 'Customize the deck'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => { try { localStorage.removeItem(LAYOUT_KEY); } catch { /* ignore */ } toast('Your deck is back to the default.'); }, text: 'Reset my deck' }),
+        h('button', { class: 'btn ghost', type: 'button', onclick: kiosk }, icon('full', 16), 'Wall display'))),
+    h('p', { class: 'fine span2', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet. These settings are saved in this browser only. Hoptics Scope v0.6.0 · by Bluffs · MIT licence.' })));
 };
 
 
@@ -333,10 +561,8 @@ const SEEN_KEY = 'hoptics.scope.seenAlerts';
 const alertsState = { snap: null, err: '', seen: new Set((() => { try { return JSON.parse(localStorage.getItem(SEEN_KEY) || '[]'); } catch { return []; } })()) };
 const markSeen = (id) => { alertsState.seen.add(id); try { localStorage.setItem(SEEN_KEY, JSON.stringify([...alertsState.seen].slice(-200))); } catch { /* ignore */ } };
 async function loadAlerts() {
-  try {
-    const r = await api(`/api/plugins/runtime?id=hoptics.scope`);
-    alertsState.snap = r?.exists ? r.runtime : null; alertsState.err = r?.exists ? '' : 'The Scope service has not reported yet. Make sure Hoptics Scope is started on the Plugins page.';
-  } catch (e) { alertsState.err = e.message; }
+  await service.load();
+  alertsState.snap = service.st.snap; alertsState.err = service.st.err;
   return alertsState.snap;
 }
 let alertChans = null;
@@ -440,18 +666,49 @@ const main = h('main', { class: 'main' });
 const titleEl = h('h2', { class: 'page-t' });
 const liveDot = h('span', { class: 'pill' });
 const nav = h('nav', { class: 'nav' }, NAV.map(([id, label]) => h('a', { href: `#/${id}`, class: 'nav-i', 'data-id': id }, icon(id), h('span', { text: label }))));
-function applyPrefs() { document.documentElement.classList.toggle('calm', !prefs.get('motion')); }
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.documentElement.classList.contains('kiosk')) leaveKiosk(); });
+function applyPrefs() {
+  const r = document.documentElement;
+  r.classList.toggle('calm', !prefs.get('motion'));
+  r.classList.toggle('compact', prefs.get('density') === 'compact');
+  r.classList.toggle('large', prefs.get('text') === 'large');
+  ['mint', 'violet', 'amber', 'red'].forEach((a) => r.classList.toggle(`acc-${a}`, prefs.get('accent') === a));
+}
+// unread counts on the Chat menu item, and an optional chime
+function paintBadges() {
+  const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
+  const a = nav.querySelector('.nav-i[data-id="chat"]');
+  if (!a) return;
+  let b = a.querySelector('.badge');
+  if (!n) { b?.remove(); return; }
+  if (!b) { b = h('span', { class: 'badge' }); a.append(b); }
+  b.textContent = n > 99 ? '99+' : String(n);
+}
+let audio = null;
+addEventListener('pointerdown', () => { if (!audio) { try { audio = new AudioContext(); } catch { audio = false; } } }, { once: true });
+function chime(dm) {
+  const want = prefs.get('sound') || 'off';
+  if (want === 'off' || (want === 'dm' && !dm) || !audio || document.hidden === false && current === 'chat') return;
+  try {
+    const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(880, t); o.frequency.exponentialRampToValueAtTime(1320, t + 0.12);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.4);
+  } catch { /* audio not available */ }
+}
 function go(id) { if (location.hash !== `#/${id}`) location.hash = `#/${id}`; else render(); }
 function render() {
   cleanup?.(); cleanup = null; closeDrawer();
   current = (location.hash.match(/^#\/(\w+)/) || [])[1] || 'deck';
-  if (!views[current] && current !== 'chat' && current !== 'network') current = 'deck';
+  if (!views[current] && current !== 'network') current = 'deck';
   nav.querySelectorAll('.nav-i').forEach((a) => a.classList.toggle('on', a.dataset.id === current));
   titleEl.textContent = NAV.find((n) => n[0] === current)[1];
   clear(main);
   const root = h('div', { class: `view v-${current}` });
   main.append(root);
-  cleanup = current === 'chat' ? chatView(root, { drawer }) : current === 'network' ? networkView(root, { drawer, home: () => state.stats?.config?.repeater }) : views[current](root) || null;
+  if (current === 'chat') { chat.s.active && chat.s.unread.delete(chat.s.active); }
+  cleanup = current === 'network' ? networkView(root, { drawer, home: () => state.stats?.config?.repeater }) : views[current](root) || null;
+  paintBadges();
 }
 function setLive(s) {
   clear(liveDot).append(h('i', { class: 'dot' }), { live: 'Live', connecting: 'Connecting', reconnecting: 'Reconnecting', 'signed-out': 'Signed out', idle: 'Idle' }[s] || s);
@@ -468,18 +725,23 @@ async function boot() {
   applyPrefs();
   if (!token()) return signedOut();
   const clockEl = h('span', { class: 'mono dim' });
-  setInterval(() => { clockEl.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }, 1000);
+  setInterval(() => { clockEl.textContent = fmtTime(new Date(), false); }, 1000);
   document.body.append(h('div', { class: 'bg' }),
     h('div', { class: 'app' },
       h('aside', { class: 'side' }, h('a', { class: 'brand', href: '#/deck' }, reticle(34), h('div', null, h('b', { text: 'Hoptics' }), h('span', { text: 'SCOPE' }))), nav,
         h('div', { class: 'side-f' }, h('a', { class: 'side-link', href: '/', text: '← openHop dashboard' }))),
       h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), main)),
-    drawerEl, banner);
+    drawerEl, banner, toastEl, h('button', { class: 'kiosk-x', type: 'button', 'aria-label': 'Leave wall display', onclick: leaveKiosk }, icon('close', 18)));
   feed.on('status', setLive);
+  service.start();
+  chat.on('change', paintBadges); mt.on('change', paintBadges);
+  chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
+  api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
   try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
   feed.seed(); feed.connect(); startSessionRefresh();
-  setInterval(() => loadCore().then(() => { if (current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') render(); }).catch(() => {}), 30000);
+  const tickDeck = () => setTimeout(() => loadCore().then(() => { if (current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') deckRefresh?.(); }).catch(() => {}).finally(tickDeck), (Number(prefs.get('refresh')) || 30) * 1000);
+  tickDeck();
   addEventListener('hashchange', render);
   render();
 }

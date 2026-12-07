@@ -59,6 +59,7 @@ export const chat = (() => {
   function add(k, m) {
     const list = convo(k); list.push(m); if (list.length > MAX_MSGS) list.shift();
     if (k !== s.active && !m.mine) s.unread.set(k, (s.unread.get(k) || 0) + 1);
+    if (!m.mine) bus.emit('incoming', { k, ...m });
     bus.emit('change');
   }
   const set = (st, err = '') => { s.status = st; s.error = err; bus.emit('change'); };
@@ -201,10 +202,10 @@ export function explain(m) {
 }
 
 // ---------- view ----------
-export function chatView(root, { drawer }) {
+export function chatView(root, { drawer, compact = false }) {
   let unsub = chat.on('change', render);
   chat.loadCompanions();
-  const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message', 'aria-label': 'Message' });
+  const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
   input.addEventListener('input', () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
@@ -230,12 +231,15 @@ export function chatView(root, { drawer }) {
     const msgs = s.convos.get(s.active) || [];
     const title = s.active?.[0] === 'c' ? s.channels.find((c) => chat.key.ch(c.idx) === s.active)?.name : s.contacts.find((c) => chat.key.dm(c.pk) === s.active)?.name;
     const thread = h('div', { class: 'thread' }, msgs.length ? msgs.map(bubble) : h('div', { class: 'empty big', text: 'No messages yet in this session. New ones appear here live.' }));
+    const picker = compact ? h('select', { class: 'select conv-select', 'aria-label': 'Conversation', onchange: (e) => chat.open(e.target.value) },
+      h('optgroup', { label: 'Channels' }, s.channels.map((c) => { const k = chat.key.ch(c.idx); return h('option', { value: k, selected: k === s.active, text: `${c.name}${s.unread.get(k) ? ` (${s.unread.get(k)})` : ''}` }); })),
+      h('optgroup', { label: 'Contacts' }, s.contacts.slice(0, 200).map((c) => { const k = chat.key.dm(c.pk); return h('option', { value: k, selected: k === s.active, text: `${c.name}${s.unread.get(k) ? ` (${s.unread.get(k)})` : ''}` }); }))) : null;
     const pane = h('section', { class: 'conv-pane glass' },
-      h('header', { class: 'conv-top' }, h('b', { text: title || 'Pick a conversation' }), h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `Linked as ${s.self?.name || s.name}`),
+      h('header', { class: 'conv-top' }, compact ? picker : h('b', { text: title || 'Pick a conversation' }), h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `${compact ? 'MeshCore' : 'Linked'} · ${s.self?.name || s.name}`),
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
       thread,
       h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
-    root.append(h('div', { class: 'chat-grid' }, list, pane));
+    root.append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, list, pane));
     thread.scrollTop = thread.scrollHeight;
   }
   function lastText(k) { const l = chat.s.convos.get(k); return l?.length ? l.at(-1).text.slice(0, 40) : ''; }

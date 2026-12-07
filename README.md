@@ -1,11 +1,12 @@
 # Hoptics Scope
 
-A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeater) MeshCore repeater, in the Hoptics look. Made by Bluffs.
+A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeater) MeshCore repeater, in the Hoptics look, with a Meshtastic node alongside if you have one. Made by Bluffs.
 
-- **Command Deck:** repeater health, traffic, noise floor, packet mix and drop reasons. Every tile opens a deeper view.
+- **Command Deck:** a dashboard you arrange yourself. Move, resize, hide and add widgets: repeater health, traffic, noise floor, packet mix, drop reasons, Pi health, a big clock, latest packets, a mini map, alerts, Hoptics Network, your Meshtastic node, and both chats. **Wall display** mode fills the screen. Every tile opens a deeper view.
+- **Meshtastic:** plug a Meshtastic node into the Pi's USB, or point Scope at one on your Wi-Fi. See its battery, channel use, airtime, node list, map, telemetry and 24-hour health, and chat on Meshtastic.
 - **Doppler map:** your neighbours on a zoomable map with a radar sweep. Live packets travel their real paths as LoRa chirps shaped by your radio settings (SF, bandwidth, coding rate).
 - **Live Traffic:** a live list of packets your repeater hears, with filters and a plain-English story for each one.
-- **Chat with Message Detective:** channels and DMs through your companion. Each sent message shows whether it went out, how many repeaters passed it on, and whether it was delivered, with Retry as flood.
+- **Chat on both meshes:** MeshCore (through your companion, with Message Detective: whether it went out, how many repeaters passed it on, and whether it was delivered) and Meshtastic (channels and direct messages, with delivered and relayed status) side by side, or one at a time.
 - **Hoptics Network:** what your region's observers hear, your Hoptics boards included, next to what your repeater hears. Reads a CoreScope live feed (such as SacMesh's) or an MQTT broker you choose. Read-only and off until you pick a source. Optional **Make my own broker** guide sets up a password-protected MQTT broker on your Pi for your own boards.
 - **Alerts desk:** National Weather Service alerts and USGS earthquakes for your area. New alerts pop up ready to send to your alert channel. Nothing is ever sent automatically.
 
@@ -13,7 +14,8 @@ A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeate
 
 - An openHop Repeater with the Plugins page (System > Plugins).
 - Your repeater's location set in openHop (for the map, distances and alerts).
-- A companion set up in openHop (for Chat and Message Detective).
+- A companion set up in openHop (for MeshCore chat and Message Detective).
+- Optional: a Meshtastic node, on the Pi's USB or on the same Wi-Fi with its Wi-Fi turned on (for the Meshtastic page and chat).
 - Internet on the Pi (for weather and earthquake alerts, and Hoptics Network) and in your browser (only if you turn on the street map).
 
 ## Install
@@ -33,21 +35,27 @@ You must be signed in to the openHop dashboard; Scope uses the same login.
 | Command Deck | Tap a tile, chart or bar for detail and time ranges (1h to 7d); the Neighbours tile opens the map. Tap a packet type to filter Live Traffic. |
 | Live Traffic | Filter by type or outcome, search by hash, pause. Tap a packet for its story, path and raw bytes. |
 | Scope & Nodes | Scroll or pinch to zoom, drag to move, **FIT** to zoom to neighbours within about 250 miles. Only neighbours that share a location appear on the map. Tap a node for link quality and distance; a Message button appears when Chat is connected and it's one of your contacts. Dotted trails are likely routes (a short hop code matched more than one repeater). |
-| Chat | **Connect** takes the companion link (the MeshCore app is signed out while Scope holds it). Tap the status on a sent message to open Message Detective. **Release link** gives it back. |
+| Command Deck → Customize | **Customize** shows a toolbar on every widget: drag it (or use the arrows) to move it, pick a size (S, M, L, XL, Full), or × to hide it. **Add widget** lists everything you can add. **Reset** goes back to the default. **Make this the default for everyone** shares your layout with other browsers that haven't customised theirs. **Done** to finish. Your layout is saved in this browser. |
+| Command Deck → Wall display | Fills the screen with just the deck, for a spare monitor or tablet. Press Esc or the × in the corner to leave. |
+| Meshtastic | **Connect a Meshtastic node:** pick **USB** (plug the node into the Pi, then pick it from the list; ports another program has open are greyed out) or **Wi-Fi** (the node's address on your network, port 4403), then **Save and connect**. Then: the node's battery, channel use and airtime, packets in and out, noise floor, a 24-hour health chart, a map of nodes that share a position, and every node with hardware, role, SNR, hops, distance and battery. Tap a node for its details, sensors and a **Message** button. **Change** switches the connection. |
+| Chat | **Both** shows MeshCore and Meshtastic side by side; **MeshCore** or **Meshtastic** shows one, full size. Each box sends on its own mesh. MeshCore: **Connect** takes the companion link (the MeshCore app is signed out while Scope holds it), tap the status on a sent message to open Message Detective, **Release link** gives it back. Meshtastic: pick a channel or a direct message (**New direct message…** to start one), type up to 200 bytes, Enter sends. Tap the status on a sent message to see what happened: **Sent**, **Heard relayed** (a neighbour passed it on), **Delivered** (the other node confirmed), or why it failed, with **Send again**. |
 | Network | **Source** picks where the data comes from: **CoreScope feed** (the **SacMesh (SMF)** button fills in `wss://scope.sacmesh.org/ws`) or **MQTT broker** (address, port, user, password, topic; TLS, WebSocket or plain TCP). **Regions** lists every region in the feed, nearest to your repeater first: tap a region to turn it on or off, or use **Only nearest**, **Nearby (within 100 mi)** or **All regions**, then **Save regions**. Picking the SacMesh feed starts with SMF only. Tap an observer for its details and **Mark as one of my boards** to pin it under My Hoptics boards. Tap a packet to see which observers heard it and whether your repeater heard it too. |
 | Network → Make my own broker | Optional. Six steps: choose a login (Scope makes a strong password), paste three commands into the Pi over SSH (install Mosquitto, add the Hoptics settings, set the password and start it), press **Connect Scope**, then enter the shown server, port, user and password on your boards. **Not working?** and **Remove the broker** have their own commands. |
 | Alerts | Set area, radius, quake size and channel. **Send** posts the alert text to your alert channel through openHop (not yet confirmed with a live send; please report how it goes); **Details** shows the full alert first. |
-| Settings | Miles or km, animations, and the street map (off by default; when on, map pictures load from OpenStreetMap). |
+| Settings | Accent colour (including **Night red** for night vision), comfortable or compact spacing, normal or large text, animations, 12 or 24-hour clock, miles or km, °C or °F, the street map (off by default; when on, map pictures load from OpenStreetMap), Meshtastic nodes on the Scope map, what the Chat page shows, a chime for new messages (direct only, or all), and how often the dashboard refreshes. All saved in this browser. |
 
 ## Security
 
 - The page itself is reachable by anyone who can reach your repeater, but it shows no data and can do nothing without your openHop login.
 - The page loads nothing from the internet (strict content policy), except OpenStreetMap pictures if you turn the street map on.
-- The service opens **no network port**. It writes its results where only signed-in openHop users can read them.
+- The service opens **no network port**. It writes its results where only signed-in openHop users can read them. It reaches out only to the services you turn on: weather, earthquakes, Hoptics Network, and your Meshtastic node.
 - Mesh names and messages are always shown as plain text, never run as code.
 - Hoptics Network is **read-only**: it never publishes or sends on the mesh. Connections are encrypted with the certificate checked; plain `ws://` and plain TCP are refused unless the server is on your own network, and a password is never sent unencrypted to the internet. Messages are size- and rate-capped and checked before use. For a CoreScope feed, Scope also reads that server's public observer list every 30 minutes to learn each observer's region (no redirects followed).
 - An MQTT password is kept in the plugin's settings on the repeater, which signed-in openHop users can read. Scope never shows it on the page or puts it in the status data.
 - **Make my own broker** never runs anything on the Pi by itself: it shows the commands and you paste them. The broker it sets up (Mosquitto) refuses guests, needs the password, only carries the `meshcore/` and `msh/` topics, and is for your home network: never port-forward 1883 on your router. On your own network it is plain MQTT, so use a strong Wi-Fi password.
+- **Meshtastic:** Scope only ever sends the text messages you type. It never changes the node's settings, sends admin commands, or broadcasts positions. Messages go out at most one every 3 seconds. A Wi-Fi node must be on your own network (checked after the name is looked up). A USB port is only opened if no other program has it open, so Scope can never take your repeater's own radio, and it is locked to Scope while connected. The page never talks to the node: it hands your message to the Scope service through the plugin settings (saved without a restart).
+- Meshtastic messages are kept on the Pi (the last 200, in the plugin's data folder) so the chat survives restarts. Like everything Scope shows, they can be read by anyone signed in to your openHop dashboard.
+- Over Wi-Fi a Meshtastic node takes one app at a time: while Scope is connected, use the phone app over Bluetooth. Over USB, the phone app can still use Bluetooth.
 - Many shared observer brokers only accept uploads. If yours won't let Scope read, Scope tells you; a CoreScope feed is the usual way to see a region's observers.
 - Companion commands are allow-listed: chat, contacts, channels, device time and stats, adverts, traces and route reset only. Scope cannot export keys, reboot, or change radio settings through the companion.
 - The service uses only the Python standard library.

@@ -58,7 +58,8 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
       const lq = linkQuality(n.snr);
       gNodes.append(h('g', { class: `dm-node t-${lq.tone}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
         n.zero ? h('circle', { cx: x, cy: y, r: 10, class: 'dm-halo' }) : null,
-        n.repeater ? h('rect', { x: x - 5, y: y - 5, width: 10, height: 10, rx: 2.5, class: 'dm-dot', transform: `rotate(45 ${x} ${y})` }) : h('circle', { cx: x, cy: y, r: 4, class: 'dm-dot' }),
+        n.mt ? h('polygon', { points: `${x},${y - 6} ${x + 5.5},${y + 4} ${x - 5.5},${y + 4}`, class: 'dm-dot dm-mt' })
+          : n.repeater ? h('rect', { x: x - 5, y: y - 5, width: 10, height: 10, rx: 2.5, class: 'dm-dot', transform: `rotate(45 ${x} ${y})` }) : h('circle', { cx: x, cy: y, r: 4, class: 'dm-dot' }),
         z >= 12 ? h('text', { x: x + 9, y: y + 4, class: 'dm-lab', text: n.name }) : null,
         h('title', { text: `${n.name} · ${n.snr ?? '?'} dB` })));
     }
@@ -118,7 +119,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   const byPrefix = (hex) => {
     if (!hex) return null;
     const p = String(hex).toLowerCase();
-    const c = located.filter((n) => n.pk.startsWith(p));
+    const c = located.filter((n) => !n.mt && n.pk.startsWith(p));
     if (!c.length) return null;
     if (c.length > 1) guessed = true;
     return c.sort((a, b) => (b.repeater - a.repeater) || ((a.km ?? 1e9) - (b.km ?? 1e9)))[0];
