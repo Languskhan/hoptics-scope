@@ -1,5 +1,5 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { spark, timeChart, bars, ring, radar } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
@@ -23,10 +23,13 @@ async function loadCore() {
   state.loadedAt = Date.now();
 }
 const cache = {};
+const inflight = {};
 async function cached(key, fn, ttl = 30000) {
-  const c = cache[key];
-  if (c && Date.now() - c.t < ttl) return c.v;
-  const v = await fn(); cache[key] = { v, t: Date.now() }; return v;
+  const c = cache[key], age = c ? Date.now() - c.t : Infinity;
+  if (age < ttl) return c.v;
+  const load = () => (inflight[key] ||= fn().then((v) => { cache[key] = { v, t: Date.now() }; return v; }).finally(() => { delete inflight[key]; }));
+  if (age < ttl * 10) { load().catch(() => {}); return c.v; }   // draw now from the last data; fresh data is ready for the next refresh
+  return load();
 }
 const metrics = (hours) => cached(`m${hours}`, () => api(`/api/metrics_graph_data?hours=${hours}`));
 const noiseHist = (hours) => cached(`n${hours}`, () => api(`/api/noise_floor_history?hours=${hours}`));
@@ -48,6 +51,15 @@ function neighbours() {
 // ---------- drawer ----------
 const drawerEl = h('div', { class: 'drawer', 'aria-hidden': 'true' });
 function drawer(title, body, { wide = false } = {}) {
+  const open = drawerEl.classList.contains('open') && drawerEl.querySelector('.drawer-p');
+  if (open) {                       // already showing: swap the contents in place, no slide-in, keep scroll
+    drawerEl.classList.toggle('wide', wide);
+    const same = open.getAttribute('aria-label') === title, b = open.querySelector('.drawer-b');
+    open.setAttribute('aria-label', title); open.querySelector('.drawer-h h3').textContent = title;
+    if (same && b.firstChild && b.firstChild.isEqualNode(body)) return;
+    const top = b.scrollTop; clear(b).append(body); b.scrollTop = same ? top : 0;
+    return;
+  }
   clear(drawerEl);
   drawerEl.className = `drawer open${wide ? ' wide' : ''}`;
   drawerEl.setAttribute('aria-hidden', 'false');
@@ -61,13 +73,15 @@ function closeDrawer() { drawerEl.className = 'drawer'; drawerEl.setAttribute('a
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 
 // Range switcher + async chart inside drawers/cards.
-function ranged(build, ranges = [1, 6, 24, 168], start = 6) {
+const rangeMem = {};
+function ranged(build, ranges = [1, 6, 24, 168], start = 6, key = null) {
+  if (key && ranges.includes(rangeMem[key])) start = rangeMem[key];
   const box = h('div', { class: 'ranged' });
   const body = h('div', { class: 'ranged-b' }, h('div', { class: 'skel' }));
   const seg = h('div', { class: 'seg', role: 'tablist' });
   let cur = start;
   const go = async (r) => {
-    cur = r; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.r === r));
+    cur = r; if (key) rangeMem[key] = r; seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', +b.dataset.r === r));
     clear(body).append(h('div', { class: 'skel' }));
     try { const el = await build(r); if (cur === r) clear(body).append(el); } catch (e) { clear(body).append(h('div', { class: 'empty', text: `Could not load: ${e.message}` })); }
   };
@@ -127,9 +141,9 @@ const W = {
   neigh: { title: 'Neighbours', desc: 'MeshCore nodes your repeater hears.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb, m1 }) => tile({ label: 'Neighbours', value: num(nb.length), tone: 'c1', sparkVals: sv(m1, 'neighbor_count'), sub: `${nb.filter((n) => n.repeater).length} repeaters · ${nb.filter((n) => n.zero).length} heard directly`, onClick: () => go('nodes') })) },
   noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
   traffic: { title: 'Traffic chart', desc: 'Received, sent and dropped over time.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => el.append(card('Traffic', 'Received, sent and dropped per minute',
-    ranged(async (hrs) => { const m = await metrics(hrs); return timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }))) },
+    ranged(async (hrs) => { const m = await metrics(hrs); return timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'))) },
   noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => { const c = card('Noise floor', h('span', { class: `pill ${nv.tone}`, text: nv.label }),
-    ranged(async (hrs) => { const d = await noiseHist(hrs); return timeChart([{ name: 'Noise', color: C.c3, points: (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]) }], { unit: ' dBm', height: 200 }); }, [1, 6, 24], 6));
+    ranged(async (hrs) => { const d = await noiseHist(hrs); return timeChart([{ name: 'Noise', color: C.c3, points: (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]) }], { unit: ' dBm', height: 200 }); }, [1, 6, 24], 6, 'noisechart'));
     c.classList.add('clickable-card'); c.addEventListener('click', (e) => { if (!e.target.closest('.seg')) noiseDrawer(); }); el.append(c); } },
   mix: { title: 'Packet mix', desc: 'Packet types in the last 24 hours.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const c = card('Packet mix · 24h', 'Tap a bar to filter live traffic', h('div', { class: 'skel' })); el.append(c);
     pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
@@ -232,6 +246,7 @@ views.deck = (root) => {
   root.append(bar, grid);
   let layout = getLayout();
   let dragId = null;
+  let settled = false;             // after the first draw, refreshes don't replay the grow-in animations
 
   function paintBar() {
     clear(bar).append(...(deckEditing ? [
@@ -295,25 +310,26 @@ views.deck = (root) => {
     for (const [id, size] of layout) {
       if ((ids && !ids.includes(id)) || (!ids && W[id].live)) continue;
       const old = grid.querySelector(`.widget[data-id="${id}"]`);
-      if (old && !old.contains(document.activeElement)) old.replaceWith(frameW(id, size));
+      if (old && !typingIn(old)) swap(old, frameW(id, size));
     }
   }
   function paint() {
     dropAll();
-    grid.className = `deck${deckEditing ? ' editing' : ''}`;
+    grid.className = `deck${deckEditing ? ' editing' : ''}${settled ? ' settled' : ''}`;
     clear(grid).append(...layout.map(([id, size]) => frameW(id, size)));
     if (!layout.length) grid.append(h('div', { class: 'empty big w-full', text: 'Your deck is empty. Press Customize, then Add widget.' }));
     paintBar();
   }
   metrics(1).then((m) => { ctx.m1 = m; refresh(['heard', 'fwd', 'drops', 'signal', 'neigh']); }).catch(() => {});
   paint();
+  const settleT = setTimeout(() => { settled = true; grid.classList.add('settled'); }, 1500);
   let lastSvc = 0;
   const unSvc = service.on('change', () => { if (Date.now() - lastSvc < 10000) return; lastSvc = Date.now(); refresh(['mtnode', 'mtnodes', 'alerts', 'network']); });
   deckRefresh = () => {                      // called by the shell when repeater stats refresh
     Object.assign(ctx, { st: state.stats, nb: neighbours(), nv: noiseVerdict(state.stats?.noise_floor_dbm, state.noiseBase) });
     metrics(1).then((m) => { ctx.m1 = m; refresh(); }).catch(() => refresh());
   };
-  return () => { unSvc(); deckRefresh = null; dropAll(); };
+  return () => { clearTimeout(settleT); unSvc(); deckRefresh = null; dropAll(); };
 };
 function kiosk() {
   document.documentElement.classList.add('kiosk');
@@ -608,7 +624,7 @@ function alertDrawer(a) {
 views.alerts = (root) => {
   const body = h('div', { class: 'cards' }, h('div', { class: 'skel span2' }));
   root.append(body);
-  const draw = () => {
+  const draw = (timed) => {
     const sn = alertsState.snap, cfg = sn?.config || {};
     const rep = state.stats?.config?.repeater || {};
     const f = (k, v, attrs = {}) => h('input', { class: 'search', name: k, value: v ?? '', ...attrs });
@@ -627,7 +643,7 @@ views.alerts = (root) => {
       catch (e) { msg.textContent = `Could not save: ${e.message}`; }
     };
     const list = sn?.alerts || [];
-    clear(body).append(
+    const secs = [
       h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: `Active alerts · ${list.length}` }),
         h('span', { class: `pill ${sn && !sn.errors?.length ? 'good' : 'warn'}` }, h('i', { class: 'dot' }), sn ? `Service checked ${ago(sn.updated)}` : 'Service not reporting')),
         alertsState.err ? h('div', { class: 'verdict t-warn' }, h('b', { text: 'Service' }), h('p', { text: alertsState.err })) : null,
@@ -640,10 +656,13 @@ views.alerts = (root) => {
         h('div', { class: 'form' }, h('label', null, 'Latitude', lat), h('label', null, 'Longitude', lon), h('label', null, 'Quake radius (mi)', rad), h('label', null, 'Min quake magnitude', mag), h('label', null, 'Send to channel', chn)),
         h('div', { class: 'row gap' }, h('button', { class: 'btn', type: 'button', onclick: () => { lat.value = rep.latitude ?? ''; lon.value = rep.longitude ?? ''; }, text: 'Use repeater location' }), h('button', { class: 'btn primary', type: 'button', onclick: save, text: 'Save' })), msg),
       h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'How it works' }), icon('shield')),
-        h('ul', { class: 'checks' }, ['Weather alerts from the National Weather Service for your exact spot', 'Earthquakes from USGS within your radius, last 6 hours', 'Nothing is ever sent on its own: new alerts pop up ready, you press Send', 'Sending uses openHop directly, so your phone app keeps its chat link', 'The service opens no network port; only signed-in openHop users can see its data'].map((t) => h('li', { text: t })))));
+        h('ul', { class: 'checks' }, ['Weather alerts from the National Weather Service for your exact spot', 'Earthquakes from USGS within your radius, last 6 hours', 'Nothing is ever sent on its own: new alerts pop up ready, you press Send', 'Sending uses openHop directly, so your phone app keeps its chat link', 'The service opens no network port; only signed-in openHop users can see its data'].map((t) => h('li', { text: t }))))];
+    // the minute refresh only touches the alert list, so the area form keeps whatever you're typing
+    if (timed && body.children.length === secs.length) swap(body.children[0], secs[0]);
+    else clear(body).append(...secs);
   };
-  Promise.all([loadAlerts(), loadAlertChannels()]).then(draw);
-  const t = setInterval(() => loadAlerts().then(() => { if (!document.querySelector('.drawer.open')) draw(); }), 60000);
+  Promise.all([loadAlerts(), loadAlertChannels()]).then(() => draw());
+  const t = setInterval(() => loadAlerts().then(() => { if (!document.querySelector('.drawer.open')) draw(true); }), 60000);
   return () => clearInterval(t);
 };
 

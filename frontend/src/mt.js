@@ -1,7 +1,7 @@
 // Hoptics Scope — Meshtastic: the node (its own Wi-Fi, a computer running Hoptics Link, or the Pi's USB), its mesh, and Meshtastic chat.
 // Data comes from the Scope service (runtime.json); messages go out through the plugin settings,
 // saved without a restart. Nothing here talks to the node directly.
-import { h, clear, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
+import { h, clear, swap, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
 import { HW } from './hw.js';
 import { timeChart, ring, spark } from './charts.js';
 import { dopplerMap } from './map.js';
@@ -107,7 +107,7 @@ export function mtMapNodes(m) {
 // ---------- the Meshtastic page ----------
 export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
   const stopQuick = service.quick(true);
-  let mapEl = null, mapKey = -1, sort = 'last', q = '', editing = false, formDirty = false, lastDraw = 0, pending = 0;
+  let mapEl = null, mapCard = null, mapKey = -1, sort = 'last', q = '', editing = false, formDirty = false, lastDraw = 0, pending = 0;
   const body = h('div', { class: 'cards' });
   root.append(body);
 
@@ -176,12 +176,12 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
   function draw() {
     const m = mt.snap();
     const on = m && m.settings?.mt_mode !== 'off';
-    clear(body);
-    if (service.st.err && !m) body.append(h('div', { class: 'verdict t-warn span2' }, h('b', { text: 'Service' }), h('p', { text: service.st.err })));
+    const out = [];
+    if (service.st.err && !m) out.push(h('div', { class: 'verdict t-warn span2' }, h('b', { text: 'Service' }), h('p', { text: service.st.err })));
     if (!on || editing || m.state !== 'live') {
-      body.append(connectCard(m));
-      if (on && m.error) body.append(h('div', { class: 'verdict t-bad span2' }, h('b', { text: m.state === 'failed' ? 'Not connected' : 'Connecting' }), h('p', { text: m.error })));
-      if (!on || m.state !== 'live') return;
+      out.push(connectCard(m));
+      if (on && m.error) out.push(h('div', { class: 'verdict t-bad span2' }, h('b', { text: m.state === 'failed' ? 'Not connected' : 'Connecting' }), h('p', { text: m.error })));
+      if (!on || m.state !== 'live') { put(out); return; }
     }
     const me = (m.nodes || []).find((n) => n.n === m.my?.num) || {};
     const loc = m.local || {};
@@ -220,8 +220,12 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     const placed = mtMapNodes(m);
     // the map is built once per visit (and again only when nodes with a position come or go), so zoom and pan stay put
     if (at && (!mapEl || mapKey !== placed.length)) { mapEl?.destroy?.(); mapKey = placed.length; mapEl = dopplerMap({ me: at, nodes: placed, radio: mtRadio(m.lora), onNode: (x) => nodeDrawer(x.raw) }); }
-    const mapCard = h('section', { class: 'card glass span2 scope-card' }, h('header', { class: 'card-h' }, h('h3', { text: 'Meshtastic map' }), h('span', { class: 'muted', text: `${placed.length} of ${others.length} nodes share a position` })),
-      at ? mapEl : h('div', { class: 'empty big', text: 'Set a position on the node, or your repeater location in openHop, to see the map.' }));
+    // the map card stays in the page between redraws, so the radar sweep and your zoom never restart
+    mapCard ||= { note: h('span', { class: 'muted' }), slot: h('div'), none: h('div', { class: 'empty big', text: 'Set a position on the node, or your repeater location in openHop, to see the map.' }) };
+    mapCard.el ||= h('section', { class: 'card glass span2 scope-card' }, h('header', { class: 'card-h' }, h('h3', { text: 'Meshtastic map' }), mapCard.note), mapCard.slot);
+    mapCard.note.textContent = `${placed.length} of ${others.length} nodes share a position`;
+    const want = at ? mapEl : mapCard.none;
+    if (mapCard.slot.firstChild !== want) clear(mapCard.slot).append(want);
     const search = h('input', { class: 'search', placeholder: 'Find a node', value: q, 'aria-label': 'Find a node' });
     search.addEventListener('input', () => { q = search.value.toLowerCase(); paintList(); search.focus(); });
     const list = h('section', { class: 'card glass span2' });
@@ -240,8 +244,15 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
             h('span', { class: 'dim', text: ago(n.last) })); })));
     }
     paintList();
-    body.append(hero, tiles, charts, mapCard, list);
-    if ((m.notices || []).length) body.append(h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'From the node' })), (m.notices || []).slice().reverse().map((x) => h('p', { class: 'fine', text: `${clock(x.t)} · ${x.text}` }))));
+    out.push(hero, tiles, charts, mapCard.el, list);
+    if ((m.notices || []).length) out.push(h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'From the node' })), (m.notices || []).slice().reverse().map((x) => h('p', { class: 'fine', text: `${clock(x.t)} · ${x.text}` }))));
+    put(out);
+  }
+  // replace only the sections that changed, so the page doesn't flash or lose its scroll
+  function put(out) {
+    const prev = [...body.children];
+    if (prev.length !== out.length) { clear(body).append(...out); return; }
+    out.forEach((s, i) => swap(prev[i], s));
   }
   const hs = (l, v) => h('div', { class: 'hstat' }, h('b', { text: v }), h('span', { text: l }));
   const mtile = (label, value, sub) => h('div', { class: 'tile glass' }, h('div', { class: 'tile-top' }, h('span', { class: 'tile-l', text: label })), h('div', { class: 'tile-v' }, h('b', { class: 't-c3', text: value })), h('div', { class: 'tile-s', text: sub || '' }));

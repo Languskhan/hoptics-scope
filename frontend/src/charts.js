@@ -131,7 +131,7 @@ export function radar(nodes, { size = 420, maxKm, sweep = true } = {}) {
     svg.append(h('line', { x1: C, y1: C, x2: C + Math.cos(rad) * Rr, y2: C + Math.sin(rad) * Rr, class: 'rd-spoke' }));
   }
   ['N', 'E', 'S', 'W'].forEach((l, i) => { const rad = (i * 90 - 90) * Math.PI / 180; svg.append(h('text', { x: C + Math.cos(rad) * (Rr + 10), y: C + Math.sin(rad) * (Rr + 10) + 4, class: 'rd-card', 'text-anchor': 'middle', text: l })); });
-  if (sweep) svg.append(h('g', { class: 'rd-sweep' }, h('path', { d: `M${C} ${C}L${C + Rr} ${C}A${Rr} ${Rr} 0 0 0 ${C + Rr * Math.cos(-0.6)} ${C + Rr * Math.sin(-0.6)}Z`, fill: `url(#${id}sw)` })));
+  if (sweep) svg.append(h('g', { class: 'rd-sweep', style: { animationDelay: `${-(Date.now() % 6000) / 1000}s` } }, h('path', { d: `M${C} ${C}L${C + Rr} ${C}A${Rr} ${Rr} 0 0 0 ${C + Rr * Math.cos(-0.6)} ${C + Rr * Math.sin(-0.6)}Z`, fill: `url(#${id}sw)` })));
   for (const n of nodes) {
     if (n.km == null || n.deg == null) continue;
     const rad = (n.deg - 90) * Math.PI / 180, rr = scale(n.km);

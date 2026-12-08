@@ -32,6 +32,19 @@ export function h(tag, attrs, ...kids) {
 
 export const clear = (el) => { while (el.firstChild) el.removeChild(el.firstChild); return el; };
 
+// Swap an element for a freshly built one only if it looks different, keeping list scroll positions.
+// Returns the element now in the page. Used by timed refreshes so nothing jumps or re-animates.
+export function swap(old, next) {
+  if (!old?.isConnected) return next;
+  if (old.isEqualNode(next)) return old;
+  const tops = [...old.querySelectorAll('.scroll, .mini-list, .ptable, .drawer-b')].map((e) => e.scrollTop);
+  old.replaceWith(next);
+  next.querySelectorAll('.scroll, .mini-list, .ptable, .drawer-b').forEach((e, i) => { if (tops[i]) e.scrollTop = tops[i]; });
+  return next;
+}
+// Keyboard focus inside an element (a mouse click doesn't count), so a refresh can leave it alone.
+export const typingIn = (el) => { const a = document.activeElement; return !!(a && el.contains(a) && (a.matches(':focus-visible') || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))); };
+
 // Inline icon set (stroke icons, 24px grid). Paths are constants we own.
 const ICONS = {
   deck: 'M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z',
