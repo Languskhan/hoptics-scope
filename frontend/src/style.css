@@ -482,3 +482,6 @@ html.compact .card, html.compact .w-card { padding: 14px 16px; } html.compact .t
 .restart-note svg { flex: none; }
 html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note { display: none; }
 @media (max-width: 760px) { .restart-note { margin: 12px 14px 0; } }
+
+/* refreshes: no replayed grow-in once the deck has settled */
+.deck.settled .bar-fill { animation: none; }

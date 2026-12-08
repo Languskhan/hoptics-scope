@@ -1,5 +1,5 @@
 // Hoptics Network: what your region's observers hear (CoreScope feed or an MQTT broker), from the Scope service.
-import { h, clear, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, dist, linkQuality, saveConfig } from './core.js';
+import { h, clear, swap, typingIn, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, dist, linkQuality, saveConfig } from './core.js';
 import { spark } from './charts.js';
 import { brokerDrawer } from './broker.js';
 
@@ -30,16 +30,17 @@ export function networkView(root, { drawer, home }) {
   let picked = null; // region codes ticked on the page but not saved yet (null = as saved)
 
   function obsDrawer(o) {
-    open = { kind: 'obs', id: o.id };
+    const me = open = { kind: 'obs', id: o.id, busy: false };
     const n = netState.snap, lq = linkQuality(o.snr_avg);
     const pk = (n.recent || []).filter((r) => r.heard.some((x) => x.id === o.id));
     const mine = new Set(n.settings?.net_mine || []);
     const msg = h('p', { class: 'fine' });
     const toggle = h('button', { class: o.mine ? 'btn ghost' : 'btn primary', type: 'button', onclick: async () => {
-      toggle.disabled = true; msg.textContent = 'Saving…';
+      toggle.disabled = true; msg.textContent = 'Saving…'; me.busy = true;   // refreshes leave the drawer alone until this is done
       if (o.mine) mine.delete(o.id); else mine.add(o.id);
-      try { await saveConfig({ net_mine: [...mine] }); msg.textContent = 'Saved. The service restarts and picks it up in a few seconds.'; setTimeout(refresh, 6000); }
-      catch (e) { msg.textContent = `Could not save: ${e.message}`; toggle.disabled = false; }
+      // no restart: the service applies it live, so the feed stays connected and the page doesn't blank out
+      try { await saveConfig({ net_mine: [...mine] }, { restart: false }); msg.textContent = 'Saved.'; setTimeout(() => { me.busy = false; refresh(); }, 2000); }
+      catch (e) { msg.textContent = `Could not save: ${e.message}`; toggle.disabled = false; me.busy = false; }
     } }, icon('shield'), o.mine ? 'Not one of mine' : 'Mark as one of my boards');
     drawer(o.name || o.id, h('div', null,
       h('div', { class: `verdict t-${lq.tone}` }, h('b', { text: `${num(o.n)} reports · average SNR ${num(o.snr_avg, 1)} dB` }), h('p', { text: `Last heard ${ago(o.last)}. ${o.mine ? 'One of your boards.' : ''}` })),
@@ -144,7 +145,7 @@ export function networkView(root, { drawer, home }) {
       head.append(h('div', { class: 'empty big' }, h('p', { text: 'See what your region\'s observers hear, your Hoptics boards included, next to what your repeater hears.' }),
         h('div', { class: 'row gap center' }, h('button', { class: 'btn primary', type: 'button', onclick: sourceDrawer, text: 'Choose a source' }),
           h('button', { class: 'btn ghost', type: 'button', onclick: openBroker, text: 'Make my own broker' }))));
-      clear(body).append(head);
+      put([head]);
       return;
     }
     const here = heardHere(), rec = n.recent || [];
@@ -166,7 +167,15 @@ export function networkView(root, { drawer, home }) {
       n.observers.length ? h('div', { class: 'ptable scroll' }, n.observers.slice(0, 80).map(obsRow)) : h('div', { class: 'empty', text: 'Waiting for the first report…' }));
     const pktCard = h('section', { class: 'card glass span2' }, h('header', { class: 'card-h' }, h('h3', { text: 'Latest packets across the region' }), h('span', { class: 'muted', text: 'Tap one to see who heard it' })),
       rec.length ? h('div', { class: 'ptable' }, rec.slice(0, 40).map((r) => pktRow(r, here))) : h('div', { class: 'empty', text: 'Waiting for packets…' }));
-    clear(body).append(head, regCard, mineCard, obsCard, pktCard);
+    put([head, regCard, mineCard, obsCard, pktCard]);
+  }
+
+  // Timed refreshes swap only the sections that changed, keep list scroll, and skip one you're typing in.
+  let timed = false;
+  function put(secs) {
+    const prev = [...body.children];
+    if (prev.length !== secs.length) { clear(body).append(...secs); return; }
+    secs.forEach((s, i) => { if (!(timed && typingIn(prev[i]))) swap(prev[i], s); });
   }
 
   function regionsCard(n, st) {
@@ -211,8 +220,9 @@ export function networkView(root, { drawer, home }) {
 
   function refresh() {
     return loadNet().then(() => {
-      if (!document.querySelector('.drawer.open')) { open = null; draw(); return; }
-      if (open?.kind === 'obs') { const o = netState.snap?.observers.find((x) => x.id === open.id); if (o) obsDrawer(o); }
+      if (!root.isConnected) return;
+      if (!document.querySelector('.drawer.open')) { open = null; timed = true; try { draw(); } finally { timed = false; } return; }
+      if (open?.kind === 'obs' && !open.busy) { const o = netState.snap?.observers.find((x) => x.id === open.id); if (o) obsDrawer(o); }
     });
   }
   refresh();

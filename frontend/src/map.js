@@ -20,7 +20,7 @@ function chirpD(len, amp, n = 3, steps = 90) {
 export function dopplerMap({ me, nodes, radio, onNode }) {
   const wrap = h('div', { class: 'dmap' });
   const tiles = h('div', { class: 'dmap-tiles' });
-  const sweep = h('div', { class: 'dmap-sweep', 'aria-hidden': 'true' });
+  const sweep = h('div', { class: 'dmap-sweep', 'aria-hidden': 'true', style: { animationDelay: `${-(Date.now() % 6000) / 1000}s` } });
   const svg = h('svg', { class: 'dmap-svg', role: 'img', 'aria-label': 'Map of neighbours and live packets' });
   const gNodes = h('g'), gFx = h('g');
   svg.append(gNodes, gFx);

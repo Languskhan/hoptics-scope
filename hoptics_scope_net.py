@@ -274,6 +274,10 @@ class Collector:
         with self.lock:
             self.skipped += 1
 
+    def set_mine(self, mine):
+        with self.lock:
+            self.mine = set(mine)
+
     def snapshot(self, cfg):
         now = int(time.time())
         with self.lock:

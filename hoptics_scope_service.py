@@ -23,7 +23,7 @@ import urllib.request
 import hoptics_scope_mesh as mesh
 import hoptics_scope_net as net
 
-VERSION = "0.6.5"
+VERSION = "0.6.6"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -211,7 +211,13 @@ def main():
         mtime = config_mtime()
         if mtime != seen_mtime:
             seen_mtime = mtime
-            mt.take_outbox(mesh.outbox(read_raw_config().get("mt_outbox")))
+            raw = read_raw_config()
+            mt.take_outbox(mesh.outbox(raw.get("mt_outbox")))
+            mine = net.net_config(raw)["net_mine"]      # "my boards" changes apply live: no restart, so the feed stays connected
+            if mine != ncfg["net_mine"]:
+                ncfg["net_mine"] = mine
+                network.col.set_mine(mine)
+                next_write = 0
         if now >= next_ports:
             held = getattr(mt.link, "real", None)
             fresh = mesh.serial_ports(held)
