@@ -552,7 +552,7 @@ views.settings = (root) => {
       h('div', { class: 'row gap' }, h('button', { class: 'btn', type: 'button', onclick: () => { deckEditing = true; go('deck'); } }, icon('edit', 16), 'Customize the deck'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { try { localStorage.removeItem(LAYOUT_KEY); } catch { /* ignore */ } toast('Your deck is back to the default.'); }, text: 'Reset my deck' }),
         h('button', { class: 'btn ghost', type: 'button', onclick: kiosk }, icon('full', 16), 'Wall display'))),
-    h('p', { class: 'fine span2', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet. These settings are saved in this browser only. Hoptics Scope v0.6.0 · by Bluffs · MIT licence.' })));
+    h('p', { class: 'fine span2', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet. These settings are saved in this browser only. Hoptics Scope v0.6.1 · by Bluffs · MIT licence.' })));
 };
 
 

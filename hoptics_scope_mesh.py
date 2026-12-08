@@ -44,6 +44,7 @@ MAX_TEXT_BYTES = 200        # firmware payload limit is 233; leave room
 MAX_OUTBOX = 20
 MAX_FIELDS = 512
 MAX_FPS = 200               # frames handled per second once connected; the rest are counted and dropped
+BURST_GRACE = 30            # seconds after setup with no cap: newer firmware sends part of its node list after setup
 HEARTBEAT = 300
 HANDSHAKE_WAIT = 40
 DM_WAIT = 120               # seconds to wait for a delivery receipt
@@ -736,7 +737,7 @@ class Mesh:
         if now - self.rate[0] >= 1:
             self.rate = [now, 0]
         self.rate[1] += 1
-        if self.rate[1] > MAX_FPS and getattr(self, "got_config", False):
+        if self.rate[1] > MAX_FPS and getattr(self, "got_config", False) and now - getattr(self, "config_at", 0) > BURST_GRACE:
             self.dropped += 1                      # the node list arrives in one burst at connect: never cap that
             return
         self.frames += 1
@@ -776,6 +777,7 @@ class Mesh:
         elif 7 in fs:                                          # config_complete_id
             if pu(fs, 7) == self.want:
                 self.got_config = self.urgent = True
+                self.config_at = now
                 self.state, self.error = "live", ""
                 self.since = int(now)
         elif 10 in fs:                                         # channel
