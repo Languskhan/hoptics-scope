@@ -203,7 +203,7 @@ export function explain(m) {
 
 // ---------- view ----------
 export function chatView(root, { drawer, compact = false }) {
-  let unsub = chat.on('change', render);
+  let unsub = chat.on('change', () => schedule());
   chat.loadCompanions();
   const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
@@ -211,36 +211,74 @@ export function chatView(root, { drawer, compact = false }) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
   function doSend() { const v = input.value; input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
   let filter = '';
+  // The layout is built once per status; updates only refresh the list, header and thread,
+  // so the composer is never detached and typing is never interrupted.
+  let shell = null, shellFor = '', listSig = '', threadSig = '', shownKey = null, frame = 0;
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
+  const f = (n) => !filter || n.toLowerCase().includes(filter);
+  const item = (k, label, sub, badge) => h('button', { class: `conv${chat.s.active === k ? ' on' : ''}`, type: 'button', onclick: () => chat.open(k) },
+    h('span', { class: 'conv-av', text: label.replace(/[^\p{L}\p{N}#]/gu, '').slice(0, 2).toUpperCase() || '··' }),
+    h('span', { class: 'conv-t' }, h('b', { text: label }), h('small', { text: sub })),
+    badge ? h('span', { class: 'badge', text: badge }) : null);
 
-  function render() {
-    const s = chat.s;
-    clear(root);
-    if (s.status !== 'online') return root.append(gate(s));
+  function build() {
     const search = h('input', { class: 'search', placeholder: 'Find a channel or contact', value: filter, 'aria-label': 'Search' });
-    search.addEventListener('input', () => { filter = search.value.toLowerCase(); const keep = search.selectionStart; render(); const el = root.querySelector('.search'); el?.focus(); el?.setSelectionRange(keep, keep); });
-    const f = (n) => !filter || n.toLowerCase().includes(filter);
-    const item = (k, label, sub, badge) => h('button', { class: `conv${s.active === k ? ' on' : ''}`, type: 'button', onclick: () => chat.open(k) },
-      h('span', { class: 'conv-av', text: label.replace(/[^\p{L}\p{N}#]/gu, '').slice(0, 2).toUpperCase() || '··' }),
-      h('span', { class: 'conv-t' }, h('b', { text: label }), h('small', { text: sub })),
-      badge ? h('span', { class: 'badge', text: badge }) : null);
-    const list = h('aside', { class: 'conv-list glass' }, search,
-      h('div', { class: 'conv-h', text: 'Channels' }),
-      s.channels.filter((c) => f(c.name)).map((c) => item(chat.key.ch(c.idx), c.name, lastText(chat.key.ch(c.idx)), s.unread.get(chat.key.ch(c.idx)))),
-      h('div', { class: 'conv-h', text: `Contacts · ${s.contacts.length}` }),
-      s.contacts.filter((c) => f(c.name)).slice(0, 200).map((c) => item(chat.key.dm(c.pk), c.name, c.outPathLen < 0 ? 'no route yet · flood' : c.outPathLen === 0 ? 'direct' : `${c.outPathLen} hop route`, s.unread.get(chat.key.dm(c.pk)))));
-    const msgs = s.convos.get(s.active) || [];
-    const title = s.active?.[0] === 'c' ? s.channels.find((c) => chat.key.ch(c.idx) === s.active)?.name : s.contacts.find((c) => chat.key.dm(c.pk) === s.active)?.name;
-    const thread = h('div', { class: 'thread' }, msgs.length ? msgs.map(bubble) : h('div', { class: 'empty big', text: 'No messages yet in this session. New ones appear here live.' }));
-    const picker = compact ? h('select', { class: 'select conv-select', 'aria-label': 'Conversation', onchange: (e) => chat.open(e.target.value) },
-      h('optgroup', { label: 'Channels' }, s.channels.map((c) => { const k = chat.key.ch(c.idx); return h('option', { value: k, selected: k === s.active, text: `${c.name}${s.unread.get(k) ? ` (${s.unread.get(k)})` : ''}` }); })),
-      h('optgroup', { label: 'Contacts' }, s.contacts.slice(0, 200).map((c) => { const k = chat.key.dm(c.pk); return h('option', { value: k, selected: k === s.active, text: `${c.name}${s.unread.get(k) ? ` (${s.unread.get(k)})` : ''}` }); }))) : null;
+    search.addEventListener('input', () => { filter = search.value.toLowerCase(); render(); });
+    const items = h('div', { class: 'conv-items' });
+    const head = h('div', { class: 'conv-head' });
+    const thread = h('div', { class: 'thread' });
     const pane = h('section', { class: 'conv-pane glass' },
-      h('header', { class: 'conv-top' }, compact ? picker : h('b', { text: title || 'Pick a conversation' }), h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `${compact ? 'MeshCore' : 'Linked'} · ${s.self?.name || s.name}`),
+      h('header', { class: 'conv-top' }, head,
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
       thread,
       h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
-    root.append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, list, pane));
-    thread.scrollTop = thread.scrollHeight;
+    clear(root).append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, h('aside', { class: 'conv-list glass' }, search, items), pane));
+    return { items, head, thread };
+  }
+
+  function render() {
+    const s = chat.s;
+    if (s.status !== 'online') {
+      const sig = `${s.status}|${s.error}|${s.companions.map((c) => c.companion_name + c.is_running).join()}`;
+      if (shellFor !== sig) { shellFor = sig; shell = null; clear(root).append(gate(s)); }
+      return;
+    }
+    if (shellFor !== 'online' || !shell) { shellFor = 'online'; shell = build(); listSig = threadSig = ''; shownKey = null; }
+    const unread = (k) => s.unread.get(k) || 0;
+    // conversation list / picker: rebuilt only when something it shows changed
+    const lsig = [filter, s.active, s.self?.name, s.channels.map((c) => `${c.idx}:${c.name}:${unread(chat.key.ch(c.idx))}:${lastText(chat.key.ch(c.idx))}`).join('|'),
+      s.contacts.slice(0, 200).map((c) => `${c.pk}:${c.name}:${c.outPathLen}:${unread(chat.key.dm(c.pk))}`).join('|')].join('#');
+    if (lsig !== listSig) {
+      listSig = lsig;
+      const title = s.active?.[0] === 'c' ? s.channels.find((c) => chat.key.ch(c.idx) === s.active)?.name : s.contacts.find((c) => chat.key.dm(c.pk) === s.active)?.name;
+      const pill = h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `${compact ? 'MeshCore' : 'Linked'} · ${s.self?.name || s.name}`);
+      if (compact) {
+        if (document.activeElement?.classList.contains('conv-select') && shell.head.contains(document.activeElement)) { listSig = ''; return paintThread(s); } // don't yank an open picker; it refreshes on the next update
+        const picker = h('select', { class: 'select conv-select', 'aria-label': 'Conversation', onchange: (e) => chat.open(e.target.value) },
+          h('optgroup', { label: 'Channels' }, s.channels.map((c) => { const k = chat.key.ch(c.idx); return h('option', { value: k, selected: k === s.active, text: `${c.name}${unread(k) ? ` (${unread(k)})` : ''}` }); })),
+          h('optgroup', { label: 'Contacts' }, s.contacts.slice(0, 200).map((c) => { const k = chat.key.dm(c.pk); return h('option', { value: k, selected: k === s.active, text: `${c.name}${unread(k) ? ` (${unread(k)})` : ''}` }); })));
+        clear(shell.head).append(picker, pill);
+      } else {
+        clear(shell.head).append(h('b', { text: title || 'Pick a conversation' }), pill);
+        clear(shell.items).append(
+          h('div', { class: 'conv-h', text: 'Channels' }),
+          ...s.channels.filter((c) => f(c.name)).map((c) => item(chat.key.ch(c.idx), c.name, lastText(chat.key.ch(c.idx)), unread(chat.key.ch(c.idx)))),
+          h('div', { class: 'conv-h', text: `Contacts · ${s.contacts.length}` }),
+          ...s.contacts.filter((c) => f(c.name)).slice(0, 200).map((c) => item(chat.key.dm(c.pk), c.name, c.outPathLen < 0 ? 'no route yet · flood' : c.outPathLen === 0 ? 'direct' : `${c.outPathLen} hop route`, unread(chat.key.dm(c.pk)))));
+      }
+    }
+    paintThread(s);
+  }
+  function paintThread(s) {
+    const msgs = s.convos.get(s.active) || [];
+    const tsig = `${s.active}|` + msgs.map((m) => `${m.t}:${m.stage || ''}:${m.repeats?.length || 0}:${m.hops ?? ''}`).join('|');
+    if (tsig === threadSig) return;
+    threadSig = tsig;
+    const t = shell.thread, switched = shownKey !== s.active;
+    const atBottom = switched || t.scrollHeight - t.scrollTop - t.clientHeight < 60;
+    shownKey = s.active;
+    clear(t).append(...(msgs.length ? msgs.map(bubble) : [h('div', { class: 'empty big', text: 'No messages yet in this session. New ones appear here live.' })]));
+    if (atBottom) t.scrollTop = t.scrollHeight;
   }
   function lastText(k) { const l = chat.s.convos.get(k); return l?.length ? l.at(-1).text.slice(0, 40) : ''; }
   function bubble(m) {
@@ -281,5 +319,5 @@ export function chatView(root, { drawer, compact = false }) {
   }
   const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];
   render();
-  return () => unsub();
+  return () => { unsub(); cancelAnimationFrame(frame); };
 }

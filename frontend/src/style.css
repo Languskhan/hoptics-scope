@@ -243,6 +243,7 @@ button { cursor: pointer; }
 .chat-grid { display: grid; grid-template-columns: 300px 1fr; gap: 16px; height: calc(100vh - 150px); min-height: 480px; }
 .conv-list { padding: 12px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
 .conv-list .search { margin-bottom: 8px; min-width: 0; width: 100%; }
+.conv-items, .conv-head { display: contents; }
 .conv-h { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink3); padding: 12px 8px 6px; }
 .conv { display: grid; grid-template-columns: 36px 1fr auto; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 12px; background: none; text-align: left; }
 .conv:hover { background: rgba(150, 185, 230, .06); } .conv.on { background: linear-gradient(90deg, rgba(95, 225, 255, .14), rgba(95, 225, 255, .03)); }
