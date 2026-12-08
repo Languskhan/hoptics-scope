@@ -23,7 +23,11 @@ import urllib.request
 import hoptics_scope_mesh as mesh
 import hoptics_scope_net as net
 
-VERSION = "0.6.7"
+try:  # the installed wheel's version, so it can never drift from pyproject.toml
+    from importlib.metadata import version as _pkg_version
+    VERSION = _pkg_version("hoptics-scope")
+except Exception:
+    VERSION = "0.7.1"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
