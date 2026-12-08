@@ -127,8 +127,14 @@ for i in range(500):
     texts.append(mesh_pb2.FromRadio(packet=p).SerializeToString())
 feed_all(evil, texts)
 assert len(evil.msgs) == m.MAX_MSGS and evil.dropped == 0
-# once connected, a flood beyond the cap is dropped and counted, not processed
-evil.got_config = True; evil.rate = [time.time(), 0]
+# just after setup, newer firmware (2.8) sends the rest of its node list: none of it is capped
+evil.got_config = True; evil.config_at = time.time(); evil.rate = [time.time(), 0]
+late = [mesh_pb2.FromRadio(node_info=mesh_pb2.NodeInfo(num=0x50000000 + i)).SerializeToString() for i in range(300)]
+for x in late:
+    evil._frame(x)
+assert evil.dropped == 0, evil.dropped
+# once settled, a flood beyond the cap is dropped and counted, not processed
+evil.config_at = time.time() - m.BURST_GRACE - 1; evil.rate = [time.time(), 0]
 for x in texts[:300]:
     evil._frame(x)
 assert evil.dropped == 300 - m.MAX_FPS, evil.dropped
