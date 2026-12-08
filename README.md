@@ -28,6 +28,8 @@ A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeate
 
 You must be signed in to the openHop dashboard; Scope uses the same login.
 
+**Updating:** install the new `.whl` the same way, then press **Restart** on Hoptics Scope in the Plugins list. Installing alone doesn't restart Scope's service, so the old version keeps running until you do. Scope shows a reminder at the top of the page until it's restarted.
+
 ## How to use it
 
 | Page | What you can do |

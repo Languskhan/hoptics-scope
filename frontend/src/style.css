@@ -476,3 +476,9 @@ html.compact .card, html.compact .w-card { padding: 14px 16px; } html.compact .t
 }
 .howto { margin: 4px 0 12px; padding-left: 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; }
 .howto code { font-family: var(--m); font-size: 12px; padding: 1px 6px; border-radius: 6px; background: rgba(150, 185, 230, .10); border: 1px solid var(--line); word-break: break-all; }
+.restart-note { display: flex; align-items: center; gap: 10px; margin: 18px 32px -8px; padding: 10px 14px; border-radius: 14px; border: 1px solid rgba(255,184,77,.5); background: rgba(255,184,77,.08); color: var(--warn); font-size: 13.5px; }
+.restart-note[hidden] { display: none; }
+.restart-note a { color: inherit; text-decoration: underline; }
+.restart-note svg { flex: none; }
+html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note { display: none; }
+@media (max-width: 760px) { .restart-note { margin: 12px 14px 0; } }

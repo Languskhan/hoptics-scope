@@ -134,6 +134,9 @@ export function saveConfig(patch, { restart = true } = {}) {
   return p;
 }
 
+// The version of this page, from openhop-plugin.json at build time.
+export const UI_VERSION = typeof __SCOPE_VERSION__ === 'string' ? __SCOPE_VERSION__ : '';
+
 // The service's latest report (alerts, Hoptics Network, Meshtastic), shared by every page.
 export const service = (() => {
   const bus = emitter();
