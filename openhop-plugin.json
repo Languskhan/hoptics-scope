@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "hoptics.scope",
   "name": "Hoptics Scope",
-  "version": "0.6.6",
+  "version": "0.6.7",
   "description": "Hoptics Scope: a command deck for your openHop repeater that you arrange yourself, with a Meshtastic node alongside (on the Pi, your computer or its own Wi-Fi). Doppler map, live traffic, MeshCore and Meshtastic chat side by side with delivery status, a weather/earthquake alerts desk you send from by hand, and Hoptics Network (your region's observers, read-only). Opens no network port.",
   "ui": {
     "type": "application",

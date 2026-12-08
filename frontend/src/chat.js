@@ -213,6 +213,13 @@ export function chatView(root, { drawer, compact = false }) {
   input.addEventListener('input', () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
   function doSend() { const v = input.value; input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
+  // MeshCore has no reply field, so a reply starts with @[Name], the mention the MeshCore app uses
+  function reply(m) {
+    const tag = `@[${String(m.from).replace(/[\[\]]/g, '').slice(0, 32)}] `;
+    input.value = (tag + input.value.replace(/^@\[[^\]]*\]\s*/, '')).slice(0, MAX_TEXT);
+    counter.textContent = `${input.value.length}/${MAX_TEXT}`;
+    input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  }
   let filter = '';
   // The layout is built once per status; updates only refresh the list, header and thread,
   // so the composer is never detached and typing is never interrupted.
@@ -292,7 +299,8 @@ export function chatView(root, { drawer, compact = false }) {
       h('div', { class: 'msg-meta' },
         h('span', { text: clock(m.t) }),
         m.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detective(m) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
-          : h('span', { text: `${m.hops === 'direct' ? 'direct' : m.hops != null ? `${m.hops} hop${m.hops === 1 ? '' : 's'}` : ''}${m.snr != null ? ` · ${m.snr} dB` : ''}` })));
+          : h('span', { text: `${m.hops === 'direct' ? 'direct' : m.hops != null ? `${m.hops} hop${m.hops === 1 ? '' : 's'}` : ''}${m.snr != null ? ` · ${m.snr} dB` : ''}` }),
+        !m.mine && chat.s.active?.[0] === 'c' && m.from !== 'Unknown' ? h('button', { class: 'reply-btn', type: 'button', 'aria-label': `Reply to ${m.from}`, onclick: () => reply(m) }, icon('reply', 12), 'Reply') : null));
   }
   function detective(m) {
     const ex = explain(m);

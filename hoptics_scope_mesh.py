@@ -57,6 +57,7 @@ HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62
 SERIAL_OK = re.compile(r"/dev/tty(USB|ACM)\d{1,3}")
 SERIAL_NAME = re.compile(r"/dev/(tty(USB|ACM)\d{1,3}|serial/by-id/[\w.:+@-]{1,160})")
 MSG_ID = re.compile(r"[0-9a-f]{8,16}")
+REPLY_ID = re.compile(r"[0-9a-f]{8}")
 
 PRESETS = ["LongFast", "LongSlow", "VeryLongSlow", "MediumSlow", "MediumFast", "ShortSlow", "ShortFast", "LongModerate", "ShortTurbo", "LongTurbo", "LiteFast", "LiteSlow", "NarrowFast", "NarrowSlow"]
 REGIONS = ["UNSET", "US", "EU_433", "EU_868", "CN", "JP", "ANZ", "KR", "TW", "RU", "IN", "NZ_865", "TH", "LORA_24", "UA_433", "UA_868", "MY_433", "MY_919", "SG_923", "PH_433", "PH_868", "PH_915", "ANZ_433", "KZ_433", "KZ_863", "NP_865", "BR_902", "ITU1_2M", "ITU2_2M", "EU_866", "EU_874", "EU_917", "EU_N_868", "ITU3_2M"]
@@ -222,8 +223,8 @@ def to_radio_heartbeat():
     return frame(eb(7, b""))
 
 
-def to_radio_text(pid, to, channel, text, hop_limit):
-    data = ev(1, 1) + eb(2, text)                                       # portnum TEXT_MESSAGE_APP, payload
+def to_radio_text(pid, to, channel, text, hop_limit, reply=0):
+    data = ev(1, 1) + eb(2, text) + (ef32(7, reply) if reply else b"")  # portnum TEXT_MESSAGE_APP, payload, reply_id
     pkt = ef32(2, to) + (ev(3, channel) if channel else b"") + eb(4, data) + ef32(6, pid) + ev(9, hop_limit) + ev(10, 1)
     return frame(eb(1, pkt))
 
@@ -298,7 +299,7 @@ def mt_config(raw):
 
 
 def outbox(items):
-    """Messages the page wants sent: [{id, to, ch, text, ts}], checked hard."""
+    """Messages the page wants sent: [{id, to, ch, text, ts, reply?}], checked hard."""
     out = []
     if not isinstance(items, list):
         return out
@@ -323,7 +324,9 @@ def outbox(items):
             continue
         if not isinstance(ts, (int, float)) or not math.isfinite(ts):
             ts = 0
-        out.append({"id": mid, "to": to, "ch": ch if to == BROADCAST else 0, "text": text, "ts": float(ts)})
+        reply = it.get("reply")                     # packet id being answered: 8 hex digits, else none
+        reply = int(reply, 16) if isinstance(reply, str) and REPLY_ID.fullmatch(reply) and int(reply, 16) else 0
+        out.append({"id": mid, "to": to, "ch": ch if to == BROADCAST else 0, "text": text, "ts": float(ts), "reply": reply})
     return out
 
 
@@ -613,6 +616,8 @@ class Mesh:
                     self.done.popitem(last=False)
                 key = f"c:{it['ch']}" if it["to"] == BROADCAST else f"d:{it['to']}"
                 m = {"k": key, "id": it["id"], "t": now, "from": self.my.get("num"), "to": it["to"], "ch": it["ch"], "text": it["text"], "mine": True, "st": "sending"}
+                if it.get("reply"):
+                    m["reply"] = f"{it['reply']:08x}"
                 if it["ts"] and abs(now - it["ts"] / 1000) > 900:
                     m["st"], m["err"] = "failed", "too old to send (the page and the Pi clocks disagree, or it waited too long)"
                 elif self.cfg["mt_mode"] == "off":
@@ -695,7 +700,7 @@ class Mesh:
                 it = self.queue.popleft()
                 hop = self.lora.get("hop") or 3
             pid = secrets.randbelow(0xFFFFFFFE) + 1
-            self.link.write(to_radio_text(pid, it["to"], it["ch"], it["text"].encode("utf-8"), max(1, min(7, hop))))
+            self.link.write(to_radio_text(pid, it["to"], it["ch"], it["text"].encode("utf-8"), max(1, min(7, hop)), it.get("reply", 0)))
             self.last_send = time.time()
             with self.lock:
                 for m in self.msgs:
