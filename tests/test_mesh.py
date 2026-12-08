@@ -150,6 +150,10 @@ assert m.mt_config({"mt_serial": "/dev/serial/by-id/usb-Silicon_Labs_CP2102_0001
 ob = m.outbox([{"id": "zz", "text": "x"}, {"id": "a1b2c3d4", "text": ""}, {"id": "a1b2c3d4", "text": "hi", "to": 0}, {"id": "a1b2c3d4", "text": "hi", "ch": 9},
                {"id": "a1b2c3d4", "text": "é" * 300, "to": BOB, "ch": 3, "ts": float("nan")}, {"id": "0a0b0c0d", "text": "yo\x00\x1b[31m", "ch": 1, "ts": 5}] + [1, None, []])
 assert len(ob) == 2 and len(ob[0]["text"].encode()) <= m.MAX_TEXT_BYTES and ob[0]["ch"] == 0 and ob[0]["ts"] == 0 and ob[1]["text"] == "yo [31m" and ob[1]["to"] == m.BROADCAST, ob
+# replies: 8 hex digits become reply_id (field 7 of Data); anything else is dropped
+assert [x["reply"] for x in m.outbox([{"id": "a1b2c3d4", "text": "a", "reply": "0badc0de"}, {"id": "a1b2c3d5", "text": "b", "reply": "zz"}, {"id": "a1b2c3d6", "text": "c", "reply": 7}, {"id": "a1b2c3d7", "text": "d", "reply": "00000000"}])] == [0x0BADC0DE, 0, 0, 0]
+_d = m.pbytes(m.fields(m.pbytes(m.fields(m.to_radio_text(5, m.BROADCAST, 0, b"hi", 3, 0x0BADC0DE)[4:]), 1)), 4)
+assert m.pfx(m.fields(_d), 7) == 0x0BADC0DE and m.pfx(m.fields(m.pbytes(m.fields(m.pbytes(m.fields(m.to_radio_text(5, m.BROADCAST, 0, b"hi", 3)[4:]), 1)), 4)), 7) is None
 assert len(m.outbox([{"id": f"{i:08x}", "text": "x"} for i in range(100)])) == m.MAX_OUTBOX
 assert m.is_local("10.0.0.5") and m.is_local("node.local") and not m.is_local("8.8.8.8") and not m.is_local("example.com")
 try:

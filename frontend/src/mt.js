@@ -49,14 +49,15 @@ export const mt = (() => {
     const m = snap();
     return [...(m?.msgs || []), ...local.values()];
   }
-  async function send(text, k) {
+  async function send(text, k, reply) {
     text = String(text || '').trim();
     while (enc.encode(text).length > MT_MAX_BYTES) text = text.slice(0, -1);
     if (!text || !k) return;
     const id = randomId();
     const dm = k.startsWith('d:');
     const item = { id, to: dm ? Number(k.slice(2)) : BROADCAST, ch: dm ? 0 : Number(k.slice(2)), text, ts: Date.now() };
-    local.set(id, { k, id, t: Date.now() / 1000, text, mine: true, st: 'queued', to: item.to, ch: item.ch });
+    if (typeof reply === 'string' && /^[0-9a-f]{8}$/.test(reply)) item.reply = reply;    // Meshtastic's own reply link: other apps thread it
+    local.set(id, { k, id, t: Date.now() / 1000, text, mine: true, st: 'queued', to: item.to, ch: item.ch, reply: item.reply });
     bus.emit('change');
     try {
       const done = new Set(snap()?.done || []);
@@ -304,7 +305,19 @@ export function mtChatView(root, { drawer, compact = false }) {
     counter.textContent = `${sizeOf(input.value)}/${MT_MAX_BYTES}`;
   });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  function doSend() { const v = input.value; if (!v.trim() || !mt.active) return; input.value = ''; counter.textContent = `0/${MT_MAX_BYTES}`; mt.send(v, mt.active); }
+  function doSend() { const v = input.value; if (!v.trim() || !mt.active) return; input.value = ''; counter.textContent = `0/${MT_MAX_BYTES}`; mt.send(v, mt.active, replyTo?.k === mt.active ? replyTo.id : null); setReply(null); }
+  // replying: a bar above the box shows what you're answering; Esc or × cancels
+  let replyTo = null;
+  const replyBar = h('div', { class: 'reply-bar', hidden: true });
+  function setReply(x) {
+    replyTo = x;
+    replyBar.hidden = !x;
+    if (!x) return clear(replyBar);
+    clear(replyBar).append(icon('reply', 14), h('span', null, 'Replying to ', h('b', { text: x.name || 'node' }), h('small', { text: x.text.slice(0, 60) })),
+      h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Cancel reply', onclick: () => setReply(null) }, icon('close', 14)));
+    input.focus();
+  }
+  input.addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo) { e.stopPropagation(); setReply(null); } });
 
   function convos(m) {
     const chans = (m?.channels || []).map((c) => ({ k: `c:${c.i}`, name: c.name, sub: c.open ? 'open channel' : 'private channel' }));
@@ -355,17 +368,21 @@ export function mtChatView(root, { drawer, compact = false }) {
     const pane = h('section', { class: 'conv-pane glass' },
       h('header', { class: 'conv-top' }, compact ? picker : h('b', { text: title || 'Pick a conversation' }), h('span', { class: 'pill c3' }, h('i', { class: 'dot' }), `Meshtastic · ${m.my.short || m.my.id}`)),
       thread,
-      h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send on Meshtastic' }, icon('send'))));
+      replyBar, h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send on Meshtastic' }, icon('send'))));
+    if (replyTo && replyTo.k !== mt.active) setReply(null);
     root.append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, picker, pane));
     thread.scrollTop = thread.scrollHeight;
   }
   function bubble(x) {
     const ex = x.mine ? mtExplain(x) : null;
     const old = seen.has(x.id); seen.add(x.id);
+    const to = x.reply ? mt.msgs().find((y) => y.k === x.k && (y.id === x.reply || (y.pid != null && (y.pid >>> 0).toString(16).padStart(8, '0') === x.reply))) : null;
     return h('div', { class: `msg${x.mine ? ' mine mt' : ''}${old ? ' seen' : ''}` },
       !x.mine ? h('div', { class: 'msg-from', text: x.name || '' }) : null,
+      x.reply && !x.emoji ? h('div', { class: 'msg-q' }, icon('reply', 12), to ? h('span', null, h('b', { text: to.mine ? 'You' : to.name || 'node' }), ` ${to.text.slice(0, 60)}`) : h('span', { text: 'a message not shown here' })) : null,
       h('div', { class: 'msg-b', text: x.emoji ? `reacted ${x.text}` : x.text }),
       h('div', { class: 'msg-meta' }, h('span', { text: clock(x.t) }),
+        !x.mine && !x.emoji && /^[0-9a-f]{8}$/.test(x.id || '') ? h('button', { class: 'reply-btn', type: 'button', 'aria-label': `Reply to ${x.name || 'this message'}`, onclick: () => setReply(x) }, icon('reply', 12), 'Reply') : null,
         x.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detail(x) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
           : h('span', { text: [x.hops === 0 ? 'direct' : x.hops != null ? `${x.hops} hop${x.hops === 1 ? '' : 's'}` : '', x.snr != null && x.hops === 0 ? `${x.snr} dB` : '', x.mqtt ? 'via MQTT' : ''].filter(Boolean).join(' · ') })));
   }

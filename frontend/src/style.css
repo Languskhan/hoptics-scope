@@ -485,3 +485,15 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 
 /* refreshes: no replayed grow-in once the deck has settled */
 .deck.settled .bar-fill { animation: none; }
+
+/* replies */
+.reply-btn { display: inline-flex; gap: 4px; align-items: center; border: 0; background: none; padding: 2px 6px; border-radius: 8px; color: var(--ink3); font-size: 11.5px; cursor: pointer; opacity: .55; transition: opacity .2s, color .2s, background .2s; }
+.msg:hover .reply-btn, .reply-btn:focus-visible { opacity: 1; }
+.reply-btn:hover { color: var(--c1); background: rgba(95, 225, 255, .08); }
+@media (hover: none) { .reply-btn { opacity: 1; } }
+.reply-bar { display: flex; gap: 10px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); color: var(--c3); font-size: 12.5px; }
+.reply-bar[hidden] { display: none; }
+.reply-bar > span { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: baseline; }
+.reply-bar small { color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-q { display: flex; gap: 6px; align-items: center; margin: 0 0 4px 4px; padding-left: 8px; border-left: 2px solid var(--c3); font-size: 12px; color: var(--ink3); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.msg-q b { color: var(--ink2); font-weight: 500; }
