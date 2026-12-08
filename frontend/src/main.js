@@ -1,5 +1,5 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { spark, timeChart, bars, ring, radar } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
@@ -322,6 +322,14 @@ function kiosk() {
 }
 function leaveKiosk() { document.documentElement.classList.remove('kiosk'); try { if (document.fullscreenElement) document.exitFullscreen(); } catch { /* ignore */ } }
 const toastEl = h('div', { class: 'toast', role: 'status', hidden: true });
+// After a new wheel is installed, openHop serves the new page at once but keeps the old service running until Scope is restarted.
+const restartNote = h('div', { class: 'restart-note', role: 'status', hidden: true });
+function checkRestart(snap) {
+  const running = typeof snap?.version === 'string' ? snap.version : '';
+  const stale = !!(UI_VERSION && running && running !== UI_VERSION);
+  restartNote.hidden = !stale;
+  if (stale) clear(restartNote).append(icon('bell', 16), h('span', null, `Scope ${UI_VERSION} is installed, but its service is still running ${running}. Restart Hoptics Scope on openHop's `, h('a', { href: '/plugins', text: 'Plugins page' }), ' to finish the update.'));
+}
 let toastT = 0;
 function toast(t) { toastEl.textContent = t; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 3500); }
 const avgOf = (a) => { const v = a.filter((x) => x != null && x !== 0 && isFinite(x)); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
@@ -552,7 +560,7 @@ views.settings = (root) => {
       h('div', { class: 'row gap' }, h('button', { class: 'btn', type: 'button', onclick: () => { deckEditing = true; go('deck'); } }, icon('edit', 16), 'Customize the deck'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => { try { localStorage.removeItem(LAYOUT_KEY); } catch { /* ignore */ } toast('Your deck is back to the default.'); }, text: 'Reset my deck' }),
         h('button', { class: 'btn ghost', type: 'button', onclick: kiosk }, icon('full', 16), 'Wall display'))),
-    h('p', { class: 'fine span2', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet. These settings are saved in this browser only. Hoptics Scope v0.6.2 · by Bluffs · MIT licence.' })));
+    h('p', { class: 'fine span2', text: 'The street map loads map pictures from OpenStreetMap. With it off, Scope loads nothing from the internet. These settings are saved in this browser only. Hoptics Scope v' + UI_VERSION + ' · by Bluffs · MIT licence.' })));
 };
 
 
@@ -730,9 +738,10 @@ async function boot() {
     h('div', { class: 'app' },
       h('aside', { class: 'side' }, h('a', { class: 'brand', href: '#/deck' }, reticle(34), h('div', null, h('b', { text: 'Hoptics' }), h('span', { text: 'SCOPE' }))), nav,
         h('div', { class: 'side-f' }, h('a', { class: 'side-link', href: '/', text: '← openHop dashboard' }))),
-      h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), main)),
+      h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), restartNote, main)),
     drawerEl, banner, toastEl, h('button', { class: 'kiosk-x', type: 'button', 'aria-label': 'Leave wall display', onclick: leaveKiosk }, icon('close', 18)));
   feed.on('status', setLive);
+  service.on('change', checkRestart);
   service.start();
   chat.on('change', paintBadges); mt.on('change', paintBadges);
   chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
