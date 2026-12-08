@@ -1,6 +1,6 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
 import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
-import { spark, timeChart, bars, ring, radar } from './charts.js';
+import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
@@ -90,6 +90,40 @@ function ranged(build, ranges = [1, 6, 24, 168], start = 6, key = null) {
   return box;
 }
 
+// Chart style switcher: the first style is the default; the pick is remembered per widget in this browser.
+const STYLE_KEY = 'hoptics.scope.styles';
+const styleMem = (() => { try { const o = JSON.parse(localStorage.getItem(STYLE_KEY) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; } })();
+function styled(key, styles, build) {
+  const seg = h('div', { class: 'seg xs style-seg', role: 'group', 'aria-label': 'Chart style' });
+  const body = h('div', { class: 'styled-b' });
+  const pick = (id) => {
+    styleMem[key] = id;
+    try { localStorage.setItem(STYLE_KEY, JSON.stringify(styleMem)); } catch { /* blocked */ }
+    seg.querySelectorAll('button').forEach((b) => { const on = b.dataset.s === id; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    let el; try { el = build(id); } catch (e) { el = h('div', { class: 'empty', text: `Couldn't draw this chart: ${e.message}` }); }
+    clear(body).append(el);
+  };
+  styles.forEach(([id, label]) => seg.append(h('button', { type: 'button', 'data-s': id, text: label, onclick: (e) => { e.stopPropagation(); pick(id); } })));
+  pick(styles.some(([id]) => id === styleMem[key]) ? styleMem[key] : styles[0][0]);
+  return { seg, body };
+}
+const styledCard = (title, sub, st) => card(title, h('div', { class: 'card-tools' }, sub ? h('span', { class: 'muted', text: sub }) : null, st.seg), st.body);
+// Loads async content into a box with a skeleton; used for charts that need their own data.
+function loader(fn) {
+  const box = h('div', null, h('div', { class: 'skel' }));
+  Promise.resolve().then(fn).then((el) => clear(box).append(el)).catch((e) => clear(box).append(h('div', { class: 'empty', text: `Could not load: ${e.message}` })));
+  return box;
+}
+function nbTable(list) {
+  const lo = -20, hi = 15;
+  return h('div', { class: 'ntable nb-w', role: 'table' },
+    h('div', { class: 'prow nrow5 head', role: 'row' }, ['Name', 'Signal', 'Distance', 'Last heard'].map((t) => h('span', { text: t }))),
+    list.map((n) => { const tone = nodeTone(n); return h('button', { class: 'prow nrow5', type: 'button', role: 'row', onclick: () => nodeDrawer(n) },
+      h('span', { class: 'nname' }, h('i', { class: `dot t-${tone}` }), h('b', { text: n.name }), n.zero ? h('span', { class: 'pill c1 sm', text: 'direct' }) : null),
+      h('span', { class: 'nb-sig' }, h('span', { class: 'bar-track' }, h('span', { class: `bar-fill t-${tone}`, style: { width: `${n.snr == null ? 0 : Math.max(4, Math.min(100, ((n.snr - lo) / (hi - lo)) * 100))}%` } })), h('span', { class: 'mono', text: n.snr == null ? '—' : `${num(n.snr, 1)} dB` })),
+      h('span', { class: 'mono dim', text: dist(n.km) }), h('span', { class: 'dim', text: ago(n.last) })); }));
+}
+
 // ---------- tiles ----------
 function tile({ label, value, unit, sub, tone = 'c1', sparkVals, onClick, hint }) {
   return h(onClick ? 'button' : 'div', { class: `tile glass${onClick ? ' clickable' : ''}`, type: onClick ? 'button' : null, onclick: onClick },
@@ -140,21 +174,49 @@ const W = {
   signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa decodes below 0 dB; above +5 dB is a strong link.', ' dB') })) },
   neigh: { title: 'Neighbours', desc: 'MeshCore nodes your repeater hears.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb, m1 }) => tile({ label: 'Neighbours', value: num(nb.length), tone: 'c1', sparkVals: sv(m1, 'neighbor_count'), sub: `${nb.filter((n) => n.repeater).length} repeaters · ${nb.filter((n) => n.zero).length} heard directly`, onClick: () => go('nodes') })) },
   noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
-  traffic: { title: 'Traffic chart', desc: 'Received, sent and dropped over time.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => el.append(card('Traffic', 'Received, sent and dropped per minute',
-    ranged(async (hrs) => { const m = await metrics(hrs); return timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'))) },
-  noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => { const c = card('Noise floor', h('span', { class: `pill ${nv.tone}`, text: nv.label }),
-    ranged(async (hrs) => { const d = await noiseHist(hrs); return timeChart([{ name: 'Noise', color: C.c3, points: (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]) }], { unit: ' dBm', height: 200 }); }, [1, 6, 24], 6, 'noisechart'));
-    c.classList.add('clickable-card'); c.addEventListener('click', (e) => { if (!e.target.closest('.seg')) noiseDrawer(); }); el.append(c); } },
+  traffic: { title: 'Traffic chart', desc: 'Packets over time: stacked area, lines or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => {
+    const st = styled('traffic', [['area', 'Stacked'], ['lines', 'Lines'], ['heat', 'Week heatmap']], (s) => s === 'heat'
+      ? loader(async () => heatmap(series(await metrics(168), 'rx_count'), { label: 'Received per minute', fmt: (v) => num(v, 1) }))
+      : ranged(async (hrs) => { const m = await metrics(hrs); return s === 'area'
+        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.c3, points: series(m, 'drop_count') }], { fmt: (v) => num(v), stack: true }),
+          h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Dropped (stacked on top: together they are all received)'))))
+        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'));
+    el.append(styledCard('Traffic', 'Packets per minute', st)); } },
+  noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time, as a line or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => {
+    const pts = (d) => (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]);
+    const st = styled('noisechart', [['line', 'Line'], ['heat', 'Week heatmap']], (s) => s === 'heat'
+      ? loader(async () => heatmap(pts(await noiseHist(168)), { label: 'Noise floor', unit: ' dBm' }))
+      : ranged(async (hrs) => timeChart([{ name: 'Noise', color: C.c3, points: pts(await noiseHist(hrs)) }], { unit: ' dBm', height: 200 }), [1, 6, 24], 6, 'noisechart'));
+    const c = card('Noise floor', h('div', { class: 'card-tools' }, h('span', { class: `pill ${nv.tone}`, text: nv.label }), st.seg), st.body);
+    c.classList.add('clickable-card'); c.addEventListener('click', (e) => { if (!e.target.closest('.seg, .chart')) noiseDrawer(); }); el.append(c); } },
   mix: { title: 'Packet mix', desc: 'Packet types in the last 24 hours.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const c = card('Packet mix · 24h', 'Tap a bar to filter live traffic', h('div', { class: 'skel' })); el.append(c);
     pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
-  why: { title: 'Drop reasons', desc: 'Why packets were not repeated, 24 hours.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const c = card('Why packets were dropped · 24h', null, h('div', { class: 'skel' })); el.append(c);
-    pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.drop_reasons || []).sort((a, b) => b.count - a.count).map((d) => ({ label: dropLabel(d.reason), value: d.count, tone: 'bad', onClick: () => dropDrawer(d.reason, d.count) })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
+  why: { title: 'Where packets went', desc: 'Forwarded or dropped, and why, 24 hours: a flow or bars.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => {
+    const st = styled('why', [['flow', 'Flow'], ['bars', 'Bars']], (s) => loader(async () => {
+      const p = await pktStats(24), dr = (p?.drop_reasons || []).filter((d) => d.count > 0).sort((a, b) => b.count - a.count);
+      const reasons = dr.map((d) => ({ label: dropLabel(d.reason), value: d.count, onClick: () => dropDrawer(d.reason, d.count) }));
+      if (s === 'bars') return reasons.length ? bars(reasons.map((r) => ({ ...r, tone: 'bad' }))) : h('div', { class: 'empty', text: 'Nothing dropped in the last 24 hours' });
+      const total = (p?.packet_types || []).reduce((a, t) => a + (t.count || 0), 0), dropped = reasons.reduce((a, r) => a + r.value, 0);
+      return sankey({ total, forwarded: Math.max(0, total - dropped), reasons });
+    }));
+    el.append(styledCard('Where packets went · 24h', null, st)); } },
   pi: { title: 'Pi health', desc: 'CPU, memory and temperature of the Pi.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const hw = state.hw; const c = card('Pi health', h('span', { class: 'tile-go' }, icon('arrow', 14)),
     h('div', { class: 'rings' },
       ring((hw?.cpu?.usage_percent || 0) / 100, { label: `${num(hw?.cpu?.usage_percent)}%`, sub: 'CPU', tone: (hw?.cpu?.usage_percent || 0) > 80 ? 'bad' : 'c1' }),
       ring((hw?.memory?.usage_percent || 0) / 100, { label: `${num(hw?.memory?.usage_percent)}%`, sub: 'Memory', tone: 'c2' }),
       ring(Math.min(1, (hw?.temperatures?.cpu_thermal || 0) / 85), { label: tempText(hw?.temperatures?.cpu_thermal), sub: 'CPU temp', tone: (hw?.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'c3' })));
     c.classList.add('clickable-card'); c.addEventListener('click', () => go('system')); el.append(c); } },
+  nbrs: { title: 'Neighbours chart', desc: 'Your neighbours as a table, honeycomb, radar or link-quality chart.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el, { nb }) => {
+    const list = nb.map((n) => ({ ...n, lastText: ago(n.last), onClick: () => nodeDrawer(n) }));
+    const st = styled('nbrs', [['table', 'Table'], ['honey', 'Honeycomb'], ['radar', 'Radar'], ['scatter', 'Link quality']], (s) => {
+      if (s === 'honey') return honeycomb(list.slice().sort((a, b) => (b.snr ?? -99) - (a.snr ?? -99)));
+      if (s === 'scatter') return linkScatter(list);
+      if (s === 'radar') return h('div', { class: 'nb-radar' }, radar(list, { size: 360, sweep: prefs.get('motion') }));
+      const recent = list.slice().sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 10);
+      return recent.length ? nbTable(recent) : h('div', { class: 'empty', text: 'No neighbours heard yet' });
+    });
+    el.append(styledCard(`Neighbours · ${nb.length}`, null, st));
+    st.seg.after(h('button', { class: 'linkish', type: 'button', onclick: () => go('nodes'), text: 'All nodes' })); } },
   clock: { live: true, title: 'Clock', desc: 'A big clock with date and repeater uptime. Good on a wall display.', sizes: ['s', 'm', 'l'], size: 'm', render: (el, { st }) => {
     const t = h('b', { class: 'bigclock' }), d = h('span', { class: 'muted' });
     const tick = () => { const now = new Date(); t.textContent = fmtTime(now, false); d.textContent = `${now.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })} · repeater up ${dur(st?.uptime_seconds)}`; };
@@ -211,7 +273,7 @@ const W = {
   mtchat: { title: 'Meshtastic chat', desc: 'Read and send on Meshtastic right from the deck.', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return mtChatView(box, { drawer, compact: true }); } },
   mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true }); } },
 };
-const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['noisechart', 'l'], ['mix', 'l'], ['why', 'l'], ['pi', 'l']];
+const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['why', 'l'], ['mix', 'l'], ['nbrs', 'full'], ['noisechart', 'l'], ['pi', 'l']];
 const sv = (m, t) => series(m, t).map((p) => p[1]);
 const fmtTime = (d, secs) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined });
 const tempText = (c) => (c == null ? '—' : prefs.get('temp') === 'F' ? `${num(c * 9 / 5 + 32)}°F` : `${num(c)}°C`);

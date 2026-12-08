@@ -497,3 +497,28 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 .reply-bar small { color: var(--ink3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg-q { display: flex; gap: 6px; align-items: center; margin: 0 0 4px 4px; padding-left: 8px; border-left: 2px solid var(--c3); font-size: 12px; color: var(--ink3); max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .msg-q b { color: var(--ink2); font-weight: 500; }
+
+/* chart styles: switcher + heatmap, sankey, honeycomb, link-quality scatter, neighbour table */
+.card-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+.style-seg button.on { color: #fff; }
+.bg-c1 { background: var(--c1); } .bg-c2 { background: var(--c2); } .bg-c3 { background: var(--c3); } .bg-good { background: var(--good); } .bg-warn { background: var(--warn); } .bg-bad { background: var(--bad); } .bg-mute { background: var(--mute); }
+.tip-tot { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.tchart .clickable { cursor: pointer; }
+.tchart .clickable:focus-visible { outline: 2px solid var(--c1); }
+.heat .hm-cell { fill: var(--c1); transition: fill-opacity .2s; } .heat .hm-cell:hover { stroke: #fff; stroke-width: 1.5; }
+.heat .hm-none { fill: rgba(150, 185, 230, .04); }
+.hm-key { display: flex; align-items: center; gap: 8px; justify-content: flex-end; font-size: 11px; color: var(--ink3); font-family: var(--m); margin-top: 6px; }
+.hm-key i { width: 120px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, rgba(95, 225, 255, .1), var(--c1)); }
+.sankey .sk-link { fill: currentColor; fill-opacity: .26; transition: fill-opacity .2s; } .sankey .sk-link:hover { fill-opacity: .55; }
+.sankey .sk-node { fill: currentColor; } .sankey .t-mute { color: var(--ink2); }
+.sankey .sk-lab { fill: var(--ink2); font-size: 12.5px; } .sankey .sk-v { fill: var(--ink); font-family: var(--m); font-size: 12px; }
+.honey .hx { fill: currentColor; fill-opacity: .55; stroke: #04060a; stroke-width: 1; transition: fill-opacity .2s, transform .2s var(--ease); transform-box: fill-box; transform-origin: center; }
+.honey .hx:hover { fill-opacity: .95; transform: scale(1.18); }
+.scat .quad { stroke: rgba(150, 185, 230, .28); stroke-dasharray: 4 5; }
+.scat .q-lab { fill: var(--ink3); font-size: 12px; }
+.scat .sc-dot { fill: currentColor; stroke: #04060a; stroke-width: 2; transition: r .2s; } .scat .sc-dot:hover { r: 9; }
+.chart .lg { flex-wrap: wrap; gap: 6px 16px; font-size: 12.5px; color: var(--ink2); margin-top: 8px; } .chart .lg span { display: inline-flex; align-items: center; gap: 6px; }
+.prow.nrow5 { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.6fr) 80px 90px; }
+.nb-sig { display: flex; align-items: center; gap: 10px; } .nb-sig .bar-track { flex: 1; min-width: 40px; } .nb-sig .mono { width: 5.5em; flex: none; text-align: right; }
+.nb-radar { max-width: 400px; margin: 0 auto; }
+@media (max-width: 760px) { .prow.nrow5 { grid-template-columns: minmax(0, 1fr) 120px 70px; gap: 8px; } .prow.nrow5 > span:nth-child(3) { display: none; } }
