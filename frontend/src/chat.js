@@ -134,7 +134,10 @@ export const chat = (() => {
         m.repeats.push({ snr: p.snr, rssi: p.rssi, t: p.timestamp });
         m.stage = m.stage === 'delivered' ? 'delivered' : 'repeated';
         bus.emit('change');
-      } else if (!m.hash && p.transmitted && p.type === (m.kind === 'dm' ? 2 : 5) && p.timestamp >= m.t - 1 && p.timestamp - m.t < 8
+      // Our own send: transmitted with no inbound path (forwards always carry original_path).
+      // The window is wide because LBT retries and the TX delay can hold it for many seconds.
+      } else if (!m.hash && p.transmitted && p.original_path == null && p.type === (m.kind === 'dm' ? 2 : 5)
+        && p.timestamp >= m.t - 5 && p.timestamp - m.t < 60
         && (p.payload_length == null || p.payload_length >= new TextEncoder().encode(m.text).length) && !pending.some((o) => o !== m && o.hash === p.packet_hash)) {
         m.hash = p.packet_hash; m.airtime = p.airtime_ms; m.delay = p.tx_delay_ms; m.route = p.route;
         if (m.stage === 'sent') m.stage = 'on-air';
