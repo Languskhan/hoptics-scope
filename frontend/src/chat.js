@@ -115,11 +115,11 @@ export const chat = (() => {
         if (m.channelMessage) {
           const cm = m.channelMessage, text = String(cm.text || '').slice(0, 400);
           const cut = text.indexOf(': ');
-          add(key.ch(cm.channelIdx), { from: cut > 0 && cut < 40 ? text.slice(0, cut) : 'Unknown', text: cut > 0 && cut < 40 ? text.slice(cut + 2) : text, t: cm.senderTimestamp, hops: cm.pathLen === 255 ? 'direct' : cm.pathLen, snr: cm.snr });
+          add(key.ch(cm.channelIdx), { from: cut > 0 && cut < 40 ? text.slice(0, cut) : 'Unknown', text: cut > 0 && cut < 40 ? text.slice(cut + 2) : text, t: cm.senderTimestamp, hops: cm.pathLen === 255 ? 'direct' : (cm.pathLen & 0x3F), snr: cm.snr });
         } else if (m.contactMessage) {
           const dm = m.contactMessage, pre = hex(dm.pubKeyPrefix);
           const who = s.contacts.find((c) => c.pk.startsWith(pre));
-          add(key.dm(who ? who.pk : pre), { from: who ? who.name : pre, text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: dm.pathLen === 255 ? 'direct' : dm.pathLen, snr: dm.snr });
+          add(key.dm(who ? who.pk : pre), { from: who ? who.name : pre, text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: dm.pathLen === 255 ? 'direct' : (dm.pathLen & 0x3F), snr: dm.snr });
         }
       }
     } catch { /* link dropped */ } finally { draining = false; }
