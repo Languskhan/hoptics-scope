@@ -1,4 +1,5 @@
-"""Meshtastic for Hoptics Scope: a Meshtastic node on the repeater's Pi, over Wi-Fi (TCP) or USB.
+"""Meshtastic for Hoptics Scope: a Meshtastic node on the repeater's Pi, over Wi-Fi (TCP), USB, or a Hoptics MT
+node's own signed-in HTTPS dashboard (PIN from the radio's screen; colour Hoptics MT boards have no TCP API).
 
 The service holds the node's client link (the same link the Meshtastic apps use over
 Wi-Fi or USB), keeps its node list, telemetry and messages, and sends text messages
@@ -11,6 +12,9 @@ Safety:
   - Only text messages are ever sent. No admin messages, no settings changes, no
     position or node-info broadcasts.
   - Wi-Fi nodes must be on the local network (checked after name lookup).
+  - Hoptics MT: HTTPS only, and the radio's certificate is pinned the first time after each Save (a different
+    certificate afterwards is refused, so nothing on the network can pose as the radio and take the PIN).
+    A wrong PIN stops Scope trying again until you save a new one, so it never locks you out of your radio.
   - A USB port is only opened if no other program has it open (so openHop's own radio
     can never be taken), and it is locked for exclusive use while Scope holds it.
 
@@ -19,6 +23,8 @@ Standard library only.
 import collections
 import fcntl
 import glob
+import hashlib
+import http.client
 import ipaddress
 import json
 import math
@@ -27,12 +33,13 @@ import re
 import secrets
 import select
 import socket
+import ssl
 import struct
 import termios
 import threading
 import time
 
-MT_DEFAULTS = {"mt_mode": "off", "mt_via": "node", "mt_host": "", "mt_port": 4403, "mt_serial": "", "mt_outbox": []}
+MT_DEFAULTS = {"mt_mode": "off", "mt_via": "node", "mt_host": "", "mt_port": 4403, "mt_serial": "", "mt_outbox": [], "mt_pin": "", "mt_trust": ""}
 
 BROADCAST = 0xFFFFFFFF
 START = b"\x94\xc3"
@@ -58,6 +65,11 @@ SERIAL_OK = re.compile(r"/dev/tty(USB|ACM)\d{1,3}")
 SERIAL_NAME = re.compile(r"/dev/(tty(USB|ACM)\d{1,3}|serial/by-id/[\w.:+@-]{1,160})")
 MSG_ID = re.compile(r"[0-9a-f]{8,16}")
 REPLY_ID = re.compile(r"[0-9a-f]{8}")
+PIN_OK = re.compile(r"[0-9]{6}")
+TRUST_OK = re.compile(r"[0-9a-f]{8,32}")
+HX_POLL = 8                 # seconds between reads of a Hoptics MT radio (it refreshes its data every 3 s)
+HX_MAX_BODY = 512 * 1024
+HX_PORTS = {"text": 1, "position": 3, "nodeinfo": 4, "routing": 5, "telemetry": 67, "trace": 70}
 
 PRESETS = ["LongFast", "LongSlow", "VeryLongSlow", "MediumSlow", "MediumFast", "ShortSlow", "ShortFast", "LongModerate", "ShortTurbo", "LongTurbo", "LiteFast", "LiteSlow", "NarrowFast", "NarrowSlow"]
 REGIONS = ["UNSET", "US", "EU_433", "EU_868", "CN", "JP", "ANZ", "KR", "TW", "RU", "IN", "NZ_865", "TH", "LORA_24", "UA_433", "UA_868", "MY_433", "MY_919", "SG_923", "PH_433", "PH_868", "PH_915", "ANZ_433", "KZ_433", "KZ_863", "NP_865", "BR_902", "ITU1_2M", "ITU2_2M", "EU_866", "EU_874", "EU_917", "EU_N_868", "ITU3_2M"]
@@ -279,7 +291,7 @@ def mt_config(raw):
     c = dict(MT_DEFAULTS)
     c["mt_outbox"] = []
     raw = raw if isinstance(raw, dict) else {}
-    if raw.get("mt_mode") in ("off", "tcp", "serial"):
+    if raw.get("mt_mode") in ("off", "tcp", "serial", "hoptics"):
         c["mt_mode"] = raw["mt_mode"]
     if raw.get("mt_via") in ("node", "pc"):          # pc: the node is on a computer running Hoptics Link
         c["mt_via"] = raw["mt_via"]
@@ -294,6 +306,10 @@ def mt_config(raw):
     dev = clean(raw.get("mt_serial"), 200)
     if SERIAL_NAME.fullmatch(dev) and ".." not in dev:
         c["mt_serial"] = dev
+    pin = str(raw.get("mt_pin") or "")
+    c["mt_pin"] = pin if PIN_OK.fullmatch(pin) else ""
+    trust = str(raw.get("mt_trust") or "")
+    c["mt_trust"] = trust if TRUST_OK.fullmatch(trust) else ""
     c["mt_outbox"] = outbox(raw.get("mt_outbox"))
     return c
 
@@ -331,7 +347,10 @@ def outbox(items):
 
 
 def public_view(c):
-    return {k: c[k] for k in ("mt_mode", "mt_via", "mt_host", "mt_port", "mt_serial")}
+    """Settings safe to show on the page: never the PIN."""
+    v = {k: c[k] for k in ("mt_mode", "mt_via", "mt_host", "mt_port", "mt_serial")}
+    v["mt_pin_set"] = bool(c.get("mt_pin"))
+    return v
 
 
 # ---------------------------------------------------------------- USB ports
@@ -517,6 +536,165 @@ class SerialLink:
             pass
 
 
+class HoldError(LinkError):
+    """Don't try again until the settings are saved: a wrong PIN (more tries would lock the Pi out of the radio),
+    a changed certificate, or not a Hoptics MT radio."""
+
+
+class HopticsMtClient:
+    """A Hoptics MT radio's own dashboard API, the way its web page uses it: sign in with the PIN on the radio's
+    screen, read /json/hoptics, post channel messages to /hoptics/send. One short HTTPS connection per request (the
+    radio serves only two at once, so Scope never holds one open and the owner's browser always gets in)."""
+
+    def __init__(self, host, port, pin, data_dir, trust):
+        if not is_local(host):
+            raise LinkError("Scope only connects to radios on your own network")
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            raise LinkError(f"can't find {host} on your network")
+        addrs = [i[4] for i in infos if is_local(i[4][0])]
+        if not addrs:
+            raise LinkError(f"{host} is not on your local network")
+        self.addr = addrs[0][:2]                            # connect to this address only (no second name lookup)
+        self.hosthdr = f"[{host}]" if ":" in host else host
+        self.host, self.pin, self.trust = host, pin, trust
+        self.trust_file = os.path.join(data_dir, "mt_cert.json")
+        self.cookie, self.label, self.fp = "", host, ""
+        self.ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        self.ctx.check_hostname = False                     # the radio's certificate is its own: pinned below instead
+        self.ctx.verify_mode = ssl.CERT_NONE
+
+    def close(self):
+        pass
+
+    # ---- the radio's certificate: trusted on the first connection after each Save, then it must never change
+    def _pinned(self):
+        try:
+            with open(self.trust_file, encoding="utf-8") as f:
+                t = json.load(f)
+            if isinstance(t, dict) and t.get("host") == self.host and t.get("trust") == self.trust and isinstance(t.get("fp"), str):
+                return t["fp"]
+        except (OSError, ValueError, RecursionError):
+            pass
+        return ""
+
+    def _check_cert(self, der):
+        fp = hashlib.sha256(der or b"").hexdigest()
+        want = self._pinned()
+        if want and not secrets.compare_digest(fp, want):
+            raise HoldError("the radio's HTTPS certificate changed since you saved. If you reflashed or reset the radio, "
+                           "press Save and connect again to trust its new one; if not, something else on your network is answering")
+        if not want:
+            tmp = self.trust_file + ".tmp"
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump({"host": self.host, "trust": self.trust, "fp": fp}, f)
+                os.replace(tmp, self.trust_file)
+            except OSError:
+                raise LinkError("couldn't save the radio's certificate on the Pi")
+        self.fp = fp
+
+    def _req(self, method, path, body=None, write=False):
+        conn = http.client.HTTPSConnection(self.addr[0], self.addr[1], timeout=15, context=self.ctx)
+        try:
+            try:
+                conn.connect()
+            except ConnectionRefusedError:
+                raise LinkError(f"{self.host} refused HTTPS (is the radio's Wi-Fi on? Its HTTPS starts a minute after Wi-Fi joins)")
+            except OSError:
+                raise LinkError(f"no answer from {self.host} over HTTPS (is the radio on and on the same Wi-Fi?)")
+            self._check_cert(conn.sock.getpeercert(binary_form=True))   # before the PIN or cookie is sent
+            conn.putrequest(method, path, skip_host=True, skip_accept_encoding=True)
+            conn.putheader("Host", self.hosthdr)
+            conn.putheader("Connection", "close")
+            conn.putheader("User-Agent", "HopticsScope")
+            if write:
+                conn.putheader("X-Hoptics", "1")
+                conn.putheader("Content-Type", "text/plain; charset=utf-8")
+            if self.cookie:
+                conn.putheader("Cookie", f"hx={self.cookie}")
+            data = body.encode("utf-8") if body is not None else b""
+            if method == "POST":
+                conn.putheader("Content-Length", str(len(data)))
+            conn.endheaders(data if method == "POST" else None)
+            r = conn.getresponse()
+            out = r.read(HX_MAX_BODY + 1)
+            if len(out) > HX_MAX_BODY:
+                raise LinkError("the radio sent more data than expected")
+            return r.status, r.getheader("Set-Cookie") or "", out
+        except (OSError, http.client.HTTPException):
+            raise LinkError(f"the link to {self.host} dropped")
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _err(body, default):
+        try:
+            e = json.loads(body.decode("utf-8")).get("error")
+            return clean(e, 120) if isinstance(e, str) and e else default
+        except (ValueError, AttributeError, UnicodeDecodeError, RecursionError):
+            return default
+
+    def login(self):
+        if not PIN_OK.fullmatch(self.pin or ""):
+            raise HoldError("enter the 6-digit PIN from the radio (Settings > Connect > Web page) in Scope > Meshtastic")
+        self.cookie = ""
+        st, ck, body = self._req("POST", "/hoptics/login", self.pin, write=True)
+        if st == 200:
+            m = re.search(r"(?:^|;\s*)hx=([0-9a-f]{32})(?:;|$)", ck)
+            if not m:
+                raise LinkError("the radio signed in but sent no session")
+            self.cookie = m.group(1)
+            return
+        if st == 401:
+            raise HoldError("the radio didn't accept the PIN. Check it on the radio (Settings > Connect > Web page; a new PIN replaces the old one), enter it in Scope and save")
+        if st == 429:
+            raise HoldError("the radio is refusing sign-ins for a while after wrong PINs. Wait, check the PIN, then save again")
+        if st == 503:
+            raise LinkError("the radio is still starting")
+        if st == 403 and b"https" in body.lower():
+            raise LinkError("the radio wants HTTPS but it isn't ready yet")
+        raise LinkError(f"the radio said: {self._err(body, f'HTTP {st}')}")
+
+    def snapshot(self):
+        for attempt in (0, 1):
+            st, _, body = self._req("GET", "/json/hoptics")
+            if st == 401 and attempt == 0:             # session ended (20 min idle, new PIN, radio restarted)
+                self.login()
+                continue
+            if st == 503:
+                raise LinkError("the radio is still starting (its dashboard data isn't ready yet)")
+            if st == 404:
+                raise HoldError("that address isn't a Hoptics MT radio (no /json/hoptics). For stock Meshtastic, pick Node Wi-Fi")
+            if st != 200:
+                raise LinkError(f"the radio said: {self._err(body, f'HTTP {st}')}")
+            try:
+                j = json.loads(body.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError, RecursionError):
+                raise LinkError("the radio sent data Scope couldn't read")
+            if not isinstance(j, dict) or j.get("v") != 1:
+                raise LinkError("this Hoptics MT version sends data Scope doesn't know (update Scope or the radio)")
+            return j
+        raise LinkError("the radio keeps ending the session")
+
+    def send(self, ch, text):
+        """'' when the radio took it; 'busy' to try again shortly; otherwise why it was refused."""
+        for attempt in (0, 1):
+            st, _, body = self._req("POST", "/hoptics/send", f"{ch}\n{text}", write=True)
+            if st == 401 and attempt == 0:
+                self.login()
+                continue
+            if st == 202:
+                return ""
+            if st == 429:
+                return "busy"
+            return self._err(body, f"HTTP {st}")
+        return "the radio keeps ending the session"
+
+
 # ---------------------------------------------------------------- the node model
 
 def node_id(num):
@@ -552,6 +730,10 @@ class Mesh:
         self.urgent = True
         self.msgs_dirty = False
         self.last_send = 0.0
+        self.hx = {}                                   # Hoptics MT radio extras (version, board, web chat on)
+        self.hx_seen = collections.OrderedDict()       # Hoptics MT chat already taken in
+        self.hx_mine = {}                              # our own messages on a Hoptics MT radio, for reach updates
+        self.hx_pkts = None
         self._load()
 
     # ---- persistence (messages and which outbox items were already handled)
@@ -564,7 +746,7 @@ class Mesh:
                 saved = json.load(f)
             for m in saved.get("msgs", [])[-MAX_MSGS:]:
                 if isinstance(m, dict) and isinstance(m.get("text"), str) and isinstance(m.get("k"), str):
-                    m = {k: m[k] for k in ("k", "id", "t", "from", "to", "ch", "text", "snr", "rssi", "hops", "mine", "st", "err", "mqtt", "emoji", "reply", "name") if k in m}
+                    m = {k: m[k] for k in ("k", "id", "t", "from", "to", "ch", "text", "snr", "rssi", "hops", "mine", "st", "err", "mqtt", "emoji", "reply", "name", "rf", "rfh", "gw", "hxk") if k in m}
                     m["text"] = clean(m["text"], 400)
                     if m.get("st") in ("sending", "sent"):
                         m["st"] = "unknown"           # the service restarted before an answer came
@@ -641,6 +823,11 @@ class Mesh:
             try:
                 self._session()
                 backoff = 5
+            except HoldError as e:                     # retrying can't help (or would lock the Pi out): wait for a Save
+                self._set("failed", str(e))
+                self._fail_pending("Scope isn't connected to the radio")
+                self.stop.wait()
+                break
             except LinkError as e:
                 self._set("failed", str(e))
             except Exception as e:  # keep running whatever the node sends
@@ -657,6 +844,8 @@ class Mesh:
     def _session(self):
         self._set("connecting")
         c = self.cfg
+        if c["mt_mode"] == "hoptics":
+            return self._hoptics_session()
         if c["mt_mode"] == "tcp":
             if not c["mt_host"]:
                 raise LinkError("enter the address in Scope > Meshtastic")
@@ -689,6 +878,202 @@ class Mesh:
                 if now - last_hist > HIST_EVERY:
                     self._sample(now)
                     last_hist = now
+
+    # ---- a Hoptics MT radio over its HTTPS dashboard API
+    def _hoptics_session(self):
+        c = self.cfg
+        if not c["mt_host"]:
+            raise HoldError("enter the radio's address in Scope > Meshtastic")
+        port = 443 if c["mt_port"] == 4403 else c["mt_port"]       # 4403 is the TCP API's port, left from another mode
+        cl = self.link = HopticsMtClient(c["mt_host"], port, c["mt_pin"], self.data, c["mt_trust"])
+        cl.login()
+        with self.lock:
+            for m in self.msgs:
+                if m.get("id"):
+                    self.hx_seen[m["id"]] = 1
+                if m.get("hxk"):
+                    self.hx_seen[m["hxk"]] = 1
+                    self.hx_mine[m["hxk"]] = m
+            self.hx_pkts = None
+        next_poll = last_hist = 0.0
+        while not self.stop.is_set():
+            now = time.time()
+            if now >= next_poll:
+                j = cl.snapshot()
+                with self.lock:
+                    self._apply_hx(j, now)
+                    if self.state != "live":
+                        self.state, self.error, self.since = "live", "", int(now)
+                    self.dirty = True
+                next_poll = now + HX_POLL
+            self._send_hx(cl)
+            self._timeouts(now)
+            if now - last_hist > HIST_EVERY:
+                self._sample(now)
+                last_hist = now
+            self.stop.wait(0.5)
+
+    def _send_hx(self, cl):
+        if time.time() - self.last_send < SEND_GAP:
+            return
+        with self.lock:
+            if not self.queue:
+                return
+            it = self.queue.popleft()
+            chans = {ch["i"] for ch in self.channels.values()}
+        why = ""
+        if it["to"] != BROADCAST:
+            why = "direct messages can't go through a Hoptics MT radio's web link yet (channel messages only). Use Pi USB or My computer for DMs"
+        elif not self.hx.get("chat"):
+            why = "web chat is off on the radio: turn it on there (Settings > Connect), then send again"
+        elif it["ch"] not in chans:
+            why = "that channel isn't on the radio"
+        if not why:
+            text = re.sub(r"\s+", " ", it["text"]).strip()
+            while len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+                text = text[:-1]
+            why = cl.send(it["ch"], text) if text else "nothing to send"
+            if why == "busy":
+                with self.lock:
+                    self.queue.appendleft(it)          # the radio had a full queue: try again after the gap
+                self.last_send = time.time()
+                return
+            self.last_send = time.time()
+        with self.lock:
+            for m in self.msgs:
+                if m.get("id") == it["id"] and m.get("mine"):
+                    if why:
+                        m["st"], m["err"] = "failed", why
+                    else:
+                        m["st"], m["sent"], m["text"] = "sent", time.time(), text
+                        self.by_pid[it["id"]] = m      # _timeouts marks it "quiet" if no repeat is heard
+                    break
+            self.msgs_dirty = self.dirty = self.urgent = True
+
+    def _apply_hx(self, j, now):
+        """Take in one /json/hoptics reading. Every value is type- and range-checked; unknown keys are ignored."""
+        def num(v, lo, hi):
+            return v if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and lo <= v <= hi else None
+
+        def hexnum(v):
+            return int(v[1:], 16) if isinstance(v, str) and re.fullmatch(r"![0-9a-f]{8}", v) else None
+
+        def txt(v, n):
+            return clean(v, n) if isinstance(v, str) else ""
+
+        me = hexnum(j.get("me"))
+        radio = j.get("radio") if isinstance(j.get("radio"), dict) else {}
+        stats = j.get("stats") if isinstance(j.get("stats"), dict) else {}
+        self.my = {"num": me, "pio": "hoptics"}
+        self.meta = {"fw": txt(j.get("fw"), 32), "board": txt(j.get("board"), 40)}
+        preset = re.sub(r"\s+", "", txt(radio.get("preset"), 24))
+        hop = num(radio.get("hops"), 1, 7)
+        self.lora = {"preset": preset or "Custom", "use_preset": bool(preset), "region": txt(radio.get("region"), 16) or "?",
+                     "hop": int(hop) if hop else 3, "power": num(radio.get("txdbm"), -10, 40), "mhz": num(radio.get("mhz"), 100, 3000)}
+        chat_on = isinstance(j.get("chans"), list)
+        self.hx = {"ui": txt(j.get("ui"), 40), "board": self.meta["board"], "chat": chat_on, "mqtt": stats.get("mqttUp") is True,
+                   "clock": j.get("clock") is True}
+        self.channels = {}
+        for ch in (j.get("chans") or [])[:8] if chat_on else []:
+            i = num(ch.get("i"), 0, 7) if isinstance(ch, dict) else None
+            if i is not None:
+                i = int(i)
+                self.channels[i] = {"i": i, "name": txt(ch.get("name"), 12), "primary": i == 0, "open": None}
+        # nodes
+        nodes = {}
+        for raw in (j.get("nodes") or [])[:MAX_NODES] if isinstance(j.get("nodes"), list) else []:
+            if not isinstance(raw, dict):
+                continue
+            n_ = hexnum(raw.get("id"))
+            if not n_ or n_ == BROADCAST:
+                continue
+            n = {"n": n_, "id": node_id(n_), "long": txt(raw.get("long"), 40), "short": txt(raw.get("short"), 6),
+                 "role": txt(raw.get("role"), 20), "mqtt": raw.get("mqtt") is True}
+            for key, src, lo, hi in (("last", "last", 0, now + 86400), ("hops", "hops", 0, 15), ("snr", "snr", -40, 40), ("rssi", "rssi", -200, 20),
+                                     ("bat", "batt", 0, 101), ("v", "volt", 0, 30), ("cu", "ch", 0, 100), ("au", "air", 0, 100), ("up", "up", 0, 10 ** 9)):
+                v = num(raw.get(src), lo, hi)
+                if v is not None:
+                    n[key] = v
+            lat, lon = num(raw.get("lat"), -90, 90), num(raw.get("lon"), -180, 180)
+            if lat is not None and lon is not None and (lat or lon):
+                n["lat"], n["lon"] = round(lat, 5), round(lon, 5)
+            city = txt(raw.get("city"), 80)
+            if city:
+                n["city"] = city
+            env = raw.get("env") if isinstance(raw.get("env"), dict) else {}
+            for key, src, lo, hi in (("temp", "t", -80, 100), ("hum", "h", 0, 100), ("press", "p", 300, 1200)):
+                v = num(env.get(src), lo, hi)
+                if v is not None:
+                    n[key] = v
+            if n_ == me:
+                self.meta["role"] = n["role"]
+            nodes[n_] = n
+        self.nodes = nodes
+        # this radio's counters
+        loc = j.get("local") if isinstance(j.get("local"), dict) else {}
+        self.local = {k: int(v) if k != "cu" and k != "au" and k != "noise" else v for k, v in
+                      ((k, num(loc.get(src), -200 if k == "noise" else 0, 10 ** 9)) for k, src in
+                       (("tx", "tx"), ("rx", "rx"), ("bad", "bad"), ("online", "online"), ("total", "total"), ("dupe", "dupe"),
+                        ("relay", "relay"), ("noise", "noise"), ("cu", "ch"), ("au", "air"))) if v is not None}
+        up = num(loc.get("up"), 0, 10 ** 9)
+        if up is not None and me in self.nodes and "up" not in self.nodes[me]:
+            self.nodes[me]["up"] = int(up)
+        ports = stats.get("ports") if isinstance(stats.get("ports"), dict) else {}
+        self.ports = collections.Counter({pn: int(v) for name, pn in HX_PORTS.items() if (v := num(ports.get(name), 0, 10 ** 9)) is not None})
+        pk = num(stats.get("pkts"), 0, 10 ** 12)
+        if pk is not None:
+            if self.hx_pkts is not None and pk >= self.hx_pkts:
+                m = int(now // 60) * 60
+                self.per_min[m] = self.per_min.get(m, 0) + int(pk - self.hx_pkts)
+                while len(self.per_min) > 60:
+                    self.per_min.popitem(last=False)
+            self.hx_pkts = pk
+        # channel chat (only when the owner turned web chat on at the radio; never direct messages)
+        for raw in (j.get("chat") or [])[-160:] if isinstance(j.get("chat"), list) else []:
+            if not isinstance(raw, dict):
+                continue
+            frm, ci, t = hexnum(raw.get("from")), num(raw.get("ci"), 0, 7), num(raw.get("t"), 0, 2 ** 32)
+            text = txt(raw.get("text"), 400)
+            if frm is None or ci is None or t is None or not text:
+                continue
+            ci = int(ci)
+            key = hashlib.sha256(f"{ci}|{frm}|{int(t)}|{text}".encode("utf-8")).hexdigest()[:16]
+            reach = {k: int(v) for k in ("rf", "rfh", "gw") if (v := num(raw.get(k), 0, 999)) is not None}
+            if frm == me:
+                m = self.hx_mine.get(key)
+                if m is None:
+                    m = next((x for x in reversed(self.msgs) if x.get("mine") and x.get("k") == f"c:{ci}" and x.get("text") == text
+                              and x.get("st") in ("sent", "quiet") and not x.get("hxk") and now - x.get("sent", 0) < 600), None)
+                    if m is not None:
+                        m["hxk"] = key
+                        self.hx_mine[key] = m
+                        self.hx_seen[key] = 1
+                if m is not None:
+                    if reach and any(reach.get(k, 0) != m.get(k) for k in reach):
+                        m.update(reach)
+                        if (reach.get("rf") or reach.get("gw")) and m.get("st") in ("sent", "quiet"):
+                            m["st"] = "heard"
+                            m["rtt"] = round(now - m.get("sent", now), 1)
+                            self.by_pid.pop(m.get("id"), None)
+                        self.msgs_dirty = self.urgent = True
+                    continue
+            if key in self.hx_seen:
+                continue
+            self.hx_seen[key] = 1
+            while len(self.hx_seen) > 800:
+                self.hx_seen.popitem(last=False)
+            hops = num(raw.get("hops"), 0, 15)
+            n = self.nodes.get(frm, {})
+            m = {"k": f"c:{ci}", "id": key, "t": int(t) if self.hx["clock"] and abs(t - now) < 86400 * 365 else int(now), "from": frm, "to": BROADCAST,
+                 "ch": ci, "text": text, "name": n.get("long") or n.get("short") or node_id(frm), "hops": int(hops) if hops is not None else None,
+                 "mqtt": raw.get("mqtt") is True, "mine": frm == me}
+            if frm == me:
+                m.update(reach, st="heard" if reach.get("rf") or reach.get("gw") else "sent", hxk=key)
+                self.hx_mine[key] = m
+            self.msgs.append(m)
+            self.msgs_dirty = self.urgent = True
+        while len(self.hx_mine) > 100:
+            self.hx_mine.pop(next(iter(self.hx_mine)))
 
     def _send_queued(self):
         while True:
@@ -988,7 +1373,8 @@ class Mesh:
                 "settings": public_view(self.cfg), "state": self.state, "error": self.error, "since": self.since,
                 "my": {**self.my, "id": node_id(self.my["num"]) if self.my.get("num") else "", "long": me.get("long", ""), "short": me.get("short", ""),
                        "fw": self.meta.get("fw", ""), "hw": hw, "role": self.meta.get("role", ""),
-                       "hoptics": "hoptics" in (self.my.get("pio", "") + self.meta.get("fw", "")).lower()},
+                       "hoptics": "hoptics" in (self.my.get("pio", "") + self.meta.get("fw", "")).lower(), "board": self.meta.get("board", "")},
+                "hx": dict(self.hx),
                 "lora": self.lora, "channels": [dict(c, name=c["name"] or (self.lora.get("preset") if c["primary"] and self.lora.get("preset") not in (None, "Custom") else "Primary" if c["primary"] else f"Channel {c['i']}")) for c in (self.channels[i] for i in sorted(self.channels))],
                 "nodes": nodes, "msgs": list(self.msgs)[-150:],
                 "done": list(self.done)[-60:], "hist": list(self.hist),

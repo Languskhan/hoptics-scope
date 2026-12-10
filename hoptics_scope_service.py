@@ -27,7 +27,7 @@ try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.7.1"
+    VERSION = "0.8.0"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
