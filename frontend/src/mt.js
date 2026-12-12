@@ -1,4 +1,4 @@
-// Hoptics Scope — Meshtastic: the node (its own Wi-Fi, a computer running Hoptics Link, or the Pi's USB), its mesh, and Meshtastic chat.
+// Hoptics Scope — Meshtastic: the node (its own Wi-Fi, a Hoptics MT radio's signed-in dashboard, a computer running Hoptics Link, or the Pi's USB), its mesh, and Meshtastic chat.
 // Data comes from the Scope service (runtime.json); messages go out through the plugin settings,
 // saved without a restart. Nothing here talks to the node directly.
 import { h, clear, swap, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
@@ -116,7 +116,8 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     const st = m?.settings || {};
     let mode = st.mt_mode === 'tcp' && st.mt_via === 'pc' ? 'pc' : (st.mt_mode || 'off');
     const host = h('input', { class: 'search', value: st.mt_host || '', placeholder: 'e.g. 10.0.0.42 or mynode.local', maxlength: 120, autocomplete: 'off', 'aria-label': "Node's Wi-Fi address" });
-    const port = h('input', { class: 'search', value: st.mt_port || 4403, inputmode: 'numeric', maxlength: 5, 'aria-label': 'Port' });
+    const port = h('input', { class: 'search', value: st.mt_mode === 'hoptics' ? 443 : (st.mt_port || 4403), inputmode: 'numeric', maxlength: 5, 'aria-label': 'Port' });
+    const pin = h('input', { class: 'search', type: 'password', value: '', inputmode: 'numeric', maxlength: 6, autocomplete: 'off', placeholder: st.mt_pin_set ? 'saved (type a new one to change it)' : '6 digits from the radio', 'aria-label': "Radio's web PIN" });
     let dev = st.mt_serial || '';
     const msg = h('p', { class: 'fine', 'aria-live': 'polite' });
     const fieldsBox = h('div');
@@ -124,13 +125,24 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     const saveBtn = h('button', { class: 'btn primary', type: 'button', onclick: () => save() });
     host.addEventListener('input', () => { formDirty = true; });
     port.addEventListener('input', () => { formDirty = true; });
+    pin.addEventListener('input', () => { formDirty = true; });
     function paint() {
       saveBtn.textContent = mode === 'off' ? 'Save' : 'Save and connect';
-      clear(seg).append(...[['off', 'Off', null], ['tcp', 'Node Wi-Fi', 'wifi'], ['pc', 'My computer', 'laptop'], ['serial', 'Pi USB', 'usb']].map(([v, l, ic]) => h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => { mode = v; formDirty = true; paint(); } }, ic ? icon(ic, 14) : null, l)));
+      clear(seg).append(...[['off', 'Off', null], ['tcp', 'Node Wi-Fi', 'wifi'], ['hoptics', 'Hoptics MT', 'shield'], ['pc', 'My computer', 'laptop'], ['serial', 'Pi USB', 'usb']].map(([v, l, ic]) => h('button', { type: 'button', class: mode === v ? 'on' : '', onclick: () => { mode = v; formDirty = true; paint(); } }, ic ? icon(ic, 14) : null, l)));
       host.placeholder = mode === 'pc' ? "your computer's address, e.g. 10.0.0.23" : 'e.g. 10.0.0.42 or mynode.local';
-      host.setAttribute('aria-label', mode === 'pc' ? "Computer's address" : "Node's Wi-Fi address");
+      host.setAttribute('aria-label', mode === 'pc' ? "Computer's address" : mode === 'hoptics' ? "Radio's address" : "Node's Wi-Fi address");
       const ports = m?.serial_ports || [];
-      clear(fieldsBox).append(...(mode === 'tcp' ? [
+      if (mode === 'hoptics' && port.value === '4403') port.value = 443;
+      if (mode === 'tcp' && port.value === '443') port.value = 4403;
+      clear(fieldsBox).append(...(mode === 'hoptics' ? [
+        h('p', { class: 'fine', text: "For a radio running Hoptics MT with Wi-Fi on (colour-screen boards like the Heltec V4 kits, T-Deck Plus and ThinkNode M9 have no Meshtastic Wi-Fi API, so Node Wi-Fi can't reach them). Scope signs in to the radio's own dashboard with its web PIN, over HTTPS, and every phone, tablet or computer that opens Scope sees it. You can keep using the radio's dashboard and the phone app at the same time." }),
+        h('ol', { class: 'howto fine' },
+          h('li', { text: "On the radio: Settings > Connect > Web page shows its address and 6-digit PIN." }),
+          h('li', { text: 'To see and send channel messages from Scope, turn on Web chat on the radio (Settings > Connect). Direct messages stay on the radio.' }),
+          h('li', { text: 'Enter the address and PIN below, then Save and connect.' })),
+        h('div', { class: 'form' }, h('label', null, "Radio's address", host), h('label', null, 'Web PIN', pin), h('label', null, 'Port (usually 443)', port)),
+        h('p', { class: 'fine', text: "Scope trusts the radio's HTTPS certificate the first time it connects after each Save and refuses a different one after that. A wrong PIN stops Scope trying until you save again, so it can't lock you out. If you make a new PIN on the radio, enter it here. The PIN is kept in Scope's settings on the Pi (signed-in openHop users only) and never shown on this page." })]
+        : mode === 'tcp' ? [
         h('p', { class: 'fine', text: 'For an ESP32 node (Heltec, T-Deck, Station G2 and similar) with Wi-Fi turned on in the Meshtastic app (Network, Wi-Fi). It can sit anywhere on the same network as this repeater, and every phone, tablet or computer that opens Scope sees it. Turning on Wi-Fi turns off the node\'s Bluetooth, and over Wi-Fi it talks to one app at a time, so while Scope is connected the Meshtastic phone app can\'t connect to this node. nRF52 nodes (RAK, T-Echo, T1000-E) have no Wi-Fi: use USB.' }),
         h('div', { class: 'form' }, h('label', null, "Node's address", host), h('label', null, 'Port (usually 4403)', port))]
         : mode === 'pc' ? [
@@ -152,18 +164,25 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     paint();
     const save = async () => {
       const patch = { mt_mode: mode === 'pc' ? 'tcp' : mode, mt_via: mode === 'pc' ? 'pc' : 'node' };
-      if (mode === 'tcp' || mode === 'pc') {
+      if (mode === 'tcp' || mode === 'pc' || mode === 'hoptics') {
         const p = parseInt(port.value, 10);
         const hv = host.value.trim().toLowerCase();
-        if (!/^[a-z0-9.:-]{1,120}$/.test(hv) || !(p > 0 && p < 65536)) { msg.textContent = `Enter the ${mode === 'pc' ? 'computer' : 'node'}'s address on your network and a port from 1 to 65535.`; return; }
+        if (!/^[a-z0-9.:-]{1,120}$/.test(hv) || !(p > 0 && p < 65536)) { msg.textContent = `Enter the ${mode === 'pc' ? 'computer' : mode === 'hoptics' ? 'radio' : 'node'}'s address on your network and a port from 1 to 65535.`; return; }
         Object.assign(patch, { mt_host: hv, mt_port: p });
+      }
+      if (mode === 'hoptics') {
+        const pv = pin.value.trim();
+        if (pv && !/^\d{6}$/.test(pv)) { msg.textContent = 'The PIN is the 6 digits on the radio (Settings > Connect > Web page).'; return; }
+        if (!pv && !st.mt_pin_set) { msg.textContent = "Enter the radio's 6-digit web PIN."; return; }
+        if (pv) patch.mt_pin = pv;
+        patch.mt_trust = randomId();          // a Save means: trust the certificate this radio shows next
       }
       if (mode === 'serial') {
         if (!dev) { msg.textContent = 'Pick the USB port the node is plugged into.'; return; }
         patch.mt_serial = dev;
       }
       msg.textContent = 'Saving…';
-      try { await saveConfig(patch); msg.textContent = mode === 'off' ? 'Saved. Meshtastic is off.' : 'Saved. The service restarts and connects to the node within a few seconds.'; editing = false; formDirty = false; setTimeout(() => service.load(), 4000); }
+      try { await saveConfig(patch); pin.value = ''; msg.textContent = mode === 'off' ? 'Saved. Meshtastic is off.' : 'Saved. The service restarts and connects to the node within a few seconds.'; editing = false; formDirty = false; setTimeout(() => service.load(), 4000); }
       catch (e) { msg.textContent = `Could not save: ${e.message}`; }
     };
     return h('section', { class: 'card glass span2' },
@@ -171,7 +190,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
       h('div', { class: 'setting' }, h('span', { text: 'How it connects' }), seg), fieldsBox,
       h('div', { class: 'row gap' }, saveBtn, m && m.settings?.mt_mode !== 'off' && editing ? h('button', { class: 'btn ghost', type: 'button', onclick: () => { editing = false; formDirty = false; draw(); }, text: 'Cancel' }) : null),
       msg,
-      h('ul', { class: 'checks' }, ['Scope only sends the text messages you send from its chat: no settings changes, no admin commands', 'Wi-Fi nodes and computers must be on your own network; nothing is reached over the internet', 'Messages stay on the Pi (last 200), readable only by signed-in openHop users'].map((t) => h('li', { text: t }))));
+      h('ul', { class: 'checks' }, ['Scope only sends the text messages you send from its chat: no settings changes, no admin commands', 'Wi-Fi nodes, Hoptics MT radios and computers must be on your own network; nothing is reached over the internet', 'Messages stay on the Pi (last 200), readable only by signed-in openHop users'].map((t) => h('li', { text: t }))));
   }
 
   function draw() {
@@ -184,6 +203,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
       if (on && m.error) out.push(h('div', { class: 'verdict t-bad span2' }, h('b', { text: m.state === 'failed' ? 'Not connected' : 'Connecting' }), h('p', { text: m.error })));
       if (!on || m.state !== 'live') { put(out); return; }
     }
+    if (m.settings?.mt_mode === 'hoptics' && m.hx && !m.hx.chat) out.push(h('div', { class: 'verdict t-warn span2' }, h('b', { text: 'Web chat is off on the radio' }), h('p', { text: 'Turn on Web chat on the radio (Settings > Connect) to see and send its channel messages here. Direct messages always stay on the radio.' })));
     const me = (m.nodes || []).find((n) => n.n === m.my?.num) || {};
     const loc = m.local || {};
     const others = nodesWithGeo(m, home());
@@ -194,13 +214,14 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
         h('h1', { class: 'hero-name', text: m.my.long || m.my.id || '—' }),
         h('div', { class: 'chips' },
           h('span', { class: 'chip c3', text: m.my.short || '—' }), h('span', { class: 'chip mono', text: m.my.id }),
-          h('span', { class: 'chip', text: hwName(m.my.hw) }), m.my.fw ? h('span', { class: 'chip', text: `fw ${m.my.fw}` }) : null,
+          h('span', { class: 'chip', text: m.my.board || hwName(m.my.hw) }), m.my.fw ? h('span', { class: 'chip', text: `fw ${m.my.fw}` }) : null,
           m.my.role ? h('span', { class: 'chip', text: m.my.role }) : null,
           m.lora?.region ? h('span', { class: 'chip', text: `${m.lora.region} · ${m.lora.preset || '—'} · ${m.lora.hop || '?'} hops` }) : null,
-          m.my.hoptics ? h('span', { class: 'chip c1', text: 'Hoptics MT' }) : null),
+          m.my.hoptics ? h('span', { class: 'chip c1', text: m.hx?.ui || 'Hoptics MT' }) : null),
         h('div', { class: 'hero-stats' }, hs('Nodes known', num((m.nodes || []).length)), hs('Heard this hour', num(heardHour)), hs('Online (node says)', num(loc.online)), hs('Connected', ago(m.since).replace(' ago', ''))),
-        h('p', { class: 'hero-note' }, h('i', { class: 'dot t-good' }), ` Linked ${m.settings.mt_mode === 'tcp' ? (m.settings.mt_via === 'pc' ? `through Hoptics Link on ${m.settings.mt_host}` : `over Wi-Fi to ${m.settings.mt_host}`) : `over USB (${m.settings.mt_serial.split('/').pop()})`}. `,
+        h('p', { class: 'hero-note' }, h('i', { class: 'dot t-good' }), ` Linked ${m.settings.mt_mode === 'hoptics' ? `to the Hoptics MT radio at ${m.settings.mt_host}, signed in over HTTPS` : m.settings.mt_mode === 'tcp' ? (m.settings.mt_via === 'pc' ? `through Hoptics Link on ${m.settings.mt_host}` : `over Wi-Fi to ${m.settings.mt_host}`) : `over USB (${m.settings.mt_serial.split('/').pop()})`}. `,
           h('button', { class: 'linkish', type: 'button', onclick: () => { editing = true; draw(); }, text: 'Change' }),
+          m.settings.mt_mode === 'hoptics' ? [' · ', h('a', { class: 'linkish', href: `https://${m.settings.mt_host}${m.settings.mt_port && m.settings.mt_port !== 443 && m.settings.mt_port !== 4403 ? `:${m.settings.mt_port}` : ''}/hoptics`, target: '_blank', rel: 'noopener noreferrer', text: "Open the radio's Hoptics dashboard" })] :
           m.settings.mt_mode === 'tcp' && m.settings.mt_via !== 'pc' ? [' · ', h('a', { class: 'linkish', href: `https://${m.settings.mt_host}/`, target: '_blank', rel: 'noopener noreferrer', text: "Open the node's own web page" })] : null)),
       h('div', { class: 'rings' },
         ring((me.bat > 100 ? 1 : (me.bat || 0) / 100), { label: me.bat > 100 ? 'USB' : `${num(me.bat)}%`, sub: me.v ? `Battery · ${num(me.v, 2)} V` : 'Battery', tone: me.bat != null && me.bat < 20 ? 'bad' : 'good', size: 104 }),
@@ -320,7 +341,7 @@ export function mtChatView(root, { drawer, compact = false }) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Escape' && replyTo) { e.stopPropagation(); setReply(null); } });
 
   function convos(m) {
-    const chans = (m?.channels || []).map((c) => ({ k: `c:${c.i}`, name: c.name, sub: c.open ? 'open channel' : 'private channel' }));
+    const chans = (m?.channels || []).map((c) => ({ k: `c:${c.i}`, name: c.name, sub: c.open == null ? 'channel' : c.open ? 'open channel' : 'private channel' }));
     const nodes = new Map((m?.nodes || []).map((n) => [n.n, n]));
     const dmKeys = new Set(mt.msgs().filter((x) => x.k.startsWith('d:')).map((x) => x.k));
     if (mt.active?.startsWith('d:')) dmKeys.add(mt.active);
