@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hoptics-scope"
-version = "0.7.1"
+version = "0.7.2"
 description = "Hoptics Scope: a command deck UI plugin for openHop Repeater"
 license = { text = "MIT" }
 authors = [{ name = "Bluffs (Languskhan)" }]
@@ -14,10 +14,11 @@ requires-python = ">=3.9"
 hoptics-scope-service = "hoptics_scope_service:main"
 
 [tool.setuptools]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.txt"]
 packages = []
 py-modules = ["hoptics_scope_service", "hoptics_scope_net", "hoptics_scope_mesh"]
 
 [tool.setuptools.data-files]
 "share/openhop/plugins/hoptics.scope" = ["share/openhop/plugins/hoptics.scope/openhop-plugin.json"]
-"share/openhop/plugins/hoptics.scope/ui" = ["share/openhop/plugins/hoptics.scope/ui/index.html"]
+"share/openhop/plugins/hoptics.scope/ui" = ["share/openhop/plugins/hoptics.scope/ui/index.html", "share/openhop/plugins/hoptics.scope/ui/THIRD_PARTY_NOTICES.txt"]
 "share/openhop/plugins/hoptics.scope/ui/assets" = ["share/openhop/plugins/hoptics.scope/ui/assets/*"]

@@ -152,31 +152,53 @@ export const chat = (() => {
     m.stage = 'delivered'; m.rtt = p.roundTrip; clearTimeout(m.timer); bus.emit('change');
   }
 
-  async function send(text) {
-    text = String(text || '').trim().slice(0, MAX_TEXT);
-    if (!text || !conn || !s.active) return;
-    const [kind, id] = [s.active[0] === 'c' ? 'ch' : 'dm', s.active.slice(2)];
-    const m = { mine: true, from: s.self?.name || 'Me', text, t: Date.now() / 1000, kind, stage: 'sending', repeats: [], target: id };
-    add(s.active, m);
+  // Every send is bound to one destination (kind + channel index or contact key) on one
+  // companion link, fixed when the message is created. Nothing here reads s.active after
+  // that, so switching conversations or companions mid-send can never redirect the text.
+  async function sendTo(dest, text, link) {
+    const k = dest.kind === 'ch' ? key.ch(dest.id) : key.dm(dest.id);
+    const m = { mine: true, from: s.self?.name || 'Me', text, t: Date.now() / 1000, kind: dest.kind, stage: 'sending', repeats: [], target: dest.id, companion: dest.companion };
+    add(k, m);
     pending.push(m);
     try {
-      if (kind === 'ch') {
-        await conn.sendChannelTextMessage(Number(id), text);
+      if (!link || link !== conn || s.name !== dest.companion) throw new Error(`Not sent: the link to companion ${dest.companion} changed. Connect it again to send.`);
+      if (dest.kind === 'ch') {
+        await link.sendChannelTextMessage(Number(dest.id), text);
         m.stage = 'sent';
       } else {
-        const c = s.contacts.find((x) => x.pk === id);
+        const c = s.contacts.find((x) => x.pk === dest.id);
         if (!c) throw new Error('Contact not found');
-        const r = await conn.sendTextMessage(c.raw, text);
+        const r = await link.sendTextMessage(c.raw, text);
         m.stage = 'sent'; m.ack = r.expectedAckCrc; m.flood = r.result === 1;
         m.timer = setTimeout(() => { if (m.stage !== 'delivered') { m.stage = 'unconfirmed'; bus.emit('change'); } }, Math.min(60000, (r.estTimeout || 15000) + 5000));
       }
     } catch (e) { m.stage = 'failed'; m.err = e.message || 'Send failed'; }
     bus.emit('change');
+    return m;
   }
+  async function send(text) {
+    text = String(text || '').trim().slice(0, MAX_TEXT);
+    if (!text || !conn || !s.active) return;
+    return sendTo({ kind: s.active[0] === 'c' ? 'ch' : 'dm', id: s.active.slice(2), companion: s.name }, text, conn);
+  }
+  // A retry goes to the message's own recipient on the companion it was first sent
+  // through, captured before any await, and is refused if that link is gone.
   async function retry(m, asFlood) {
-    if (!conn) return;
-    if (asFlood && m.kind === 'dm') { const c = s.contacts.find((x) => x.pk === m.target); if (c) await conn.resetPath(c.raw).catch(() => {}); }
-    await send(m.text);
+    if (!m?.mine || m.retrying || !m.kind || m.target == null) return;
+    const dest = { kind: m.kind, id: m.target, companion: m.companion };
+    const link = conn;
+    if (!link || s.status !== 'online' || s.name !== dest.companion) {
+      m.err = `Retry needs companion ${dest.companion || 'that sent it'} connected.`; bus.emit('change'); return;
+    }
+    m.retrying = true; bus.emit('change');
+    try {
+      if (asFlood && dest.kind === 'dm') {
+        const c = s.contacts.find((x) => x.pk === dest.id);
+        if (!c) { m.err = 'Contact not found'; return; }
+        await link.resetPath(c.raw).catch(() => {});
+      }
+      return await sendTo(dest, m.text, link);
+    } finally { m.retrying = false; bus.emit('change'); }
   }
   function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
 
@@ -315,9 +337,21 @@ export function chatView(root, { drawer, compact = false }) {
         kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
         kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—')),
       m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,
-      (m.stage === 'unconfirmed' || m.stage === 'failed') ? h('div', { class: 'row gap' },
-        h('button', { class: 'btn', type: 'button', onclick: () => chat.retry(m, false) }, icon('retry'), 'Retry'),
-        m.kind === 'dm' ? h('button', { class: 'btn primary', type: 'button', onclick: () => chat.retry(m, true) }, icon('retry'), 'Retry as flood') : null) : null));
+      (m.stage === 'unconfirmed' || m.stage === 'failed') ? retryRow(m) : null));
+  }
+  // Retry buttons: disabled while a retry runs; the result (or why it was refused) is shown under them.
+  function retryRow(m) {
+    const note = h('p', { class: 'sub', role: 'status' });
+    const row = h('div', { class: 'row gap' });
+    const go = (flood) => async () => {
+      row.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      const r = await chat.retry(m, flood);
+      note.textContent = r ? (r.stage === 'failed' ? r.err : `Sent again to the same ${m.kind === 'ch' ? 'channel' : 'contact'}.`) : (m.err || '');
+      row.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    };
+    row.append(h('button', { class: 'btn', type: 'button', onclick: go(false) }, icon('retry'), 'Retry'),
+      m.kind === 'dm' ? h('button', { class: 'btn primary', type: 'button', onclick: go(true) }, icon('retry'), 'Retry as flood') : '');
+    return h('div', null, row, note);
   }
   function gate(s) {
     const sel = h('select', { class: 'select', 'aria-label': 'Companion' }, s.companions.map((c) => h('option', { value: c.companion_name, text: `${c.node_name || c.companion_name}${c.is_running ? '' : ' (stopped)'}` })));

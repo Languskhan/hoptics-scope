@@ -16,6 +16,7 @@ import re
 import signal
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -27,11 +28,12 @@ try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.7.1"
+    VERSION = "0.7.2"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ALERTS = 25
+SHUTDOWN_BUDGET = 3.0      # seconds; openHop's default stop budget is 5, so stay well inside it
 DEFAULTS = {
     "lat": None, "lon": None, "radius_km": 150, "quake_min_mag": 3.0,
     "nws": True, "usgs": True, "poll_minutes": 5, "channel": "#alert",
@@ -187,6 +189,45 @@ def config_mtime():
         return 0
 
 
+class AlertPoller(threading.Thread):
+    """Fetches NWS/USGS alerts on its own thread, so a slow or stalled provider can
+    never hold up the main loop or shutdown. Daemon: it is simply left behind on exit."""
+
+    def __init__(self):
+        super().__init__(daemon=True, name="hoptics-alerts")
+        self.stop = threading.Event()
+        self.fresh = threading.Event()
+        self._lock = threading.Lock()
+        self._snap = None
+
+    def latest(self):
+        with self._lock:
+            return self._snap
+
+    def run(self):
+        backoff = 0
+        while not self.stop.is_set():
+            cfg = load_config()
+            snap = poll_once(cfg)
+            if self.stop.is_set():
+                return
+            with self._lock:
+                self._snap = snap
+            self.fresh.set()
+            backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
+            self.stop.wait(min(cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1), 3600))
+
+
+def waiting_snapshot():
+    """What the page sees before the first alert check has finished."""
+    cfg = load_config()
+    return {
+        "service": "hoptics-scope", "version": VERSION, "updated": int(time.time()),
+        "config": {k: cfg[k] for k in ("lat", "lon", "radius_km", "quake_min_mag", "nws", "usgs", "poll_minutes", "channel")},
+        "alerts": [], "errors": [],
+    }
+
+
 def main():
     signal.signal(signal.SIGTERM, _on_term)
     signal.signal(signal.SIGINT, _on_term)
@@ -202,15 +243,16 @@ def main():
     mt.start()
     mt.take_outbox(mcfg["mt_outbox"])
     seen_mtime = config_mtime()
-    backoff, snap, next_poll, next_write, next_ports, next_save = 0, None, 0.0, 0.0, 0.0, 0.0
+    poller = AlertPoller()
+    poller.start()
+    base = waiting_snapshot()
+    next_write, next_ports, next_save = 0.0, 0.0, 0.0
     ports, last_write = [], 0.0
     while not _stop:
         now = time.time()
-        if now >= next_poll:
-            cfg = load_config()
-            snap = poll_once(cfg)
-            backoff = min(backoff + 1, 4) if snap["errors"] and cfg["lat"] is not None else 0
-            next_poll = now + min(cfg["poll_minutes"] * 60 * (2 ** backoff if backoff else 1), 3600)
+        if poller.fresh.is_set():
+            poller.fresh.clear()
+            base = poller.latest() or base
             next_write = 0
         mtime = config_mtime()
         if mtime != seen_mtime:
@@ -232,6 +274,7 @@ def main():
             next_write = 0                        # chat reaches the page within ~2 s; other Meshtastic news is batched (spares the SD card)
         if now >= next_write:
             last_write = now
+            snap = dict(base)
             snap["network"] = network.col.snapshot(ncfg)
             snap["meshtastic"] = mt.snapshot(ports)
             snap["updated_net"] = int(now)
@@ -240,9 +283,12 @@ def main():
         if now >= next_save:
             mt.save()
             next_save = now + 15
-        time.sleep(0.5)
+        time.sleep(0.25)
+    # stop everything at once, then wait for the Meshtastic thread only as long as the budget allows
+    deadline = time.monotonic() + SHUTDOWN_BUDGET
+    poller.stop.set()
     network.shutdown()
-    mt.shutdown()
+    mt.shutdown(deadline)
     return 0
 
 

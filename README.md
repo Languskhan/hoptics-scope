@@ -122,3 +122,7 @@ python3 -m build --wheel
 ## License
 
 MIT
+
+## Third-party code
+
+The page bundles [meshcore.js](https://github.com/liamcottle/meshcore.js) and its `@noble` crypto libraries, all MIT licensed. Their copyright and licence notices ship in the wheel in `THIRD_PARTY_NOTICES.txt` and at the top of `ui/assets/app.js`.
