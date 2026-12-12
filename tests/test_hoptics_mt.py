@@ -1,0 +1,113 @@
+"""Hoptics MT link (0.8): Scope against the pretend radio in tests/fake_hoptics_mt.py.
+Covers PIN sign-in, certificate pinning, local-network-only, channel sends, and that a message
+reaches the radio once even across an abrupt restart. Standard library + openssl.
+Run: python3 tests/test_hoptics_mt.py
+"""
+import json, os, socket, subprocess, sys, tempfile, time
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import hoptics_scope_mesh as m
+
+PIN = "246810"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def start_radio(port):
+    p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "tests", "fake_hoptics_mt.py"), str(port), PIN], stdout=subprocess.PIPE, text=True)
+    assert "fake Hoptics MT" in p.stdout.readline()
+    return p
+
+
+def client(port, data, pin=PIN, trust="abcd1234"):
+    return m.HopticsMtClient("127.0.0.1", port, pin, data, trust)
+
+
+port = free_port()
+radio = start_radio(port)
+try:
+    # 1. sign in and read the dashboard; the certificate is pinned, owner-only
+    data = tempfile.mkdtemp()
+    c = client(port, data)
+    c.login()
+    j = c.snapshot()
+    assert j["v"] == 1 and j["me"] == "!1a2b3c4d"
+    tf = os.path.join(data, "mt_cert.json")
+    assert os.stat(tf).st_mode & 0o777 == 0o600
+    assert len(json.load(open(tf))["fp"]) == 64
+    assert PIN not in open(tf).read()
+
+    # 2. a different certificate after pinning is refused before the PIN is sent
+    t = json.load(open(tf)); t["fp"] = "0" * 64; json.dump(t, open(tf, "w"))
+    try:
+        client(port, data).login(); raise AssertionError("changed certificate accepted")
+    except m.HoldError as e:
+        assert "certificate changed" in str(e)
+    # pressing Save (a new trust token) trusts the radio's certificate again
+    client(port, data, trust="beef5678").login()
+
+    # 3. a wrong PIN stops (HoldError: no retry loop that would lock the owner out)
+    try:
+        client(port, tempfile.mkdtemp(), pin="000000").login(); raise AssertionError("wrong PIN accepted")
+    except m.HoldError:
+        pass
+    # malformed PIN never goes on the wire
+    try:
+        client(port, tempfile.mkdtemp(), pin="12ab56").login(); raise AssertionError
+    except m.HoldError:
+        pass
+
+    # 4. only radios on your own network
+    for host in ("8.8.8.8", "example.com"):
+        try:
+            m.HopticsMtClient(host, 443, PIN, data, "abcd1234"); raise AssertionError(host)
+        except m.LinkError:
+            pass
+
+    # 5. full link: a channel message from the page reaches the radio once, also across an abrupt restart
+    cfg = m.mt_config({"mt_mode": "hoptics", "mt_host": "127.0.0.1", "mt_port": port, "mt_pin": PIN, "mt_trust": "abcd1234"})
+    sd = tempfile.mkdtemp()
+    box = m.outbox([{"id": "cafe0001", "to": m.BROADCAST, "ch": 1, "text": "hoptics scope test"}])
+
+    def run_once(wait_sent):
+        mt = m.Mesh(cfg, sd)
+        mt.start()
+        deadline = time.time() + 25
+        while time.time() < deadline and mt.state != "live":
+            time.sleep(0.2)
+        assert mt.state == "live", (mt.state, mt.error)
+        mt.take_outbox(box)
+        if wait_sent:
+            while time.time() < deadline and not any(x.get("id") == "cafe0001" and x.get("st") in ("sent", "heard", "quiet") for x in mt.msgs):
+                time.sleep(0.2)
+        else:
+            time.sleep(m.SEND_GAP + 2)
+        mt.stop.set()                          # abrupt: no final save
+        return mt
+
+    a = run_once(True)
+    assert any(x.get("id") == "cafe0001" and x.get("st") == "sent" for x in a.msgs), [x for x in a.msgs if x.get("mine")]
+    b = run_once(False)
+    snap = client(port, tempfile.mkdtemp()); snap.login()
+    hits = [x for x in snap.snapshot()["chat"] if x["text"] == "hoptics scope test"]
+    assert len(hits) == 1, f"radio got it {len(hits)} times"
+
+    # 6. DMs are refused with a reason, never sent
+    dm = m.Mesh(cfg, tempfile.mkdtemp()); dm.start()
+    t0 = time.time()
+    while time.time() - t0 < 25 and dm.state != "live":
+        time.sleep(0.2)
+    dm.take_outbox(m.outbox([{"id": "cafe0002", "to": 0x40000000, "ch": 0, "text": "dm test"}]))
+    time.sleep(m.SEND_GAP + 2)
+    dm.stop.set()
+    x = [x for x in dm.msgs if x.get("id") == "cafe0002"][0]
+    assert x["st"] == "failed" and "direct messages" in x["err"], x
+finally:
+    radio.terminate()
+print("Hoptics MT link tests passed")

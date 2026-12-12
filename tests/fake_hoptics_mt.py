@@ -108,6 +108,7 @@ def main():
     ctx.load_cert_chain(crt, key)
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    srv.handle_error = lambda *a: None             # clients close after each request (Connection: close); that is normal
     print(f"fake Hoptics MT on https://127.0.0.1:{PORT} PIN {PIN}", flush=True)
     srv.serve_forever()
 
