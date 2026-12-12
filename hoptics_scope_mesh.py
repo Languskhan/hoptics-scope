@@ -28,6 +28,7 @@ import secrets
 import select
 import socket
 import struct
+import tempfile
 import termios
 import threading
 import time
@@ -576,19 +577,38 @@ class Mesh:
             pass
 
     def save(self, force=False):
+        """Write messages and the handled-ids list to disk, flushed to the card. True when it is safely there."""
         with self.lock:
             if not (self.msgs_dirty or force):
-                return
+                return True
             self.msgs_dirty = False
             body = {"msgs": list(self.msgs), "done": list(self.done)[-200:]}
-        tmp = self._path(".mt_messages.tmp")
+        tmp = None
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
+            fd, tmp = tempfile.mkstemp(dir=self.data, prefix=".mt_messages-", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(body, f, separators=(",", ":"))
+                f.flush()
+                os.fsync(f.fileno())
             os.chmod(tmp, 0o600)
             os.replace(tmp, self._path("mt_messages.json"))
+            tmp = None
+            dfd = os.open(self.data, os.O_RDONLY)
+            try:
+                os.fsync(dfd)                      # make the rename itself survive a power cut
+            finally:
+                os.close(dfd)
+            return True
         except OSError:
-            pass
+            with self.lock:
+                self.msgs_dirty = True             # try again next round
+            return False
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
     # ---- control from the main loop
     def start(self):
@@ -597,15 +617,22 @@ class Mesh:
         self.thread = threading.Thread(target=self.run, name="hoptics-meshtastic", daemon=True)
         self.thread.start()
 
-    def shutdown(self):
+    def shutdown(self, deadline=None):
+        """Stop the link thread, waiting no later than `deadline` (time.monotonic()), then save."""
         self.stop.set()
         if self.thread:
-            self.thread.join(timeout=4)
+            left = 2.0 if deadline is None else deadline - time.monotonic() - 0.5   # keep ~0.5 s for the save
+            self.thread.join(timeout=max(0.0, left))
         self.save(force=True)
 
     def take_outbox(self, items):
-        """New messages from the page. Already-handled ids are ignored; very old ones are marked expired."""
+        """New messages from the page. Already-handled ids are ignored; very old ones are marked expired.
+
+        At most once: an id is written to disk as handled (fsynced) *before* it can reach the
+        radio. If that write fails the message is not sent at all, so a crash or restart can
+        never hand the same message to the node twice."""
         now = time.time()
+        fresh = []
         with self.lock:
             queued = {q["id"] for q in self.queue}
             for it in items:
@@ -623,9 +650,19 @@ class Mesh:
                 elif self.cfg["mt_mode"] == "off":
                     m["st"], m["err"] = "failed", "Meshtastic is off in Scope"
                 else:
-                    self.queue.append(it)
+                    fresh.append((it, m))
                 self.msgs.append(m)
                 self.msgs_dirty = self.dirty = self.urgent = True
+        if not fresh:
+            return
+        ok = self.save(force=True)                 # the "handled" mark must be on disk before any send
+        with self.lock:
+            for it, m in fresh:
+                if ok:
+                    self.queue.append(it)
+                else:
+                    m["st"], m["err"] = "failed", "not sent: Scope couldn't save its send record (is the SD card full or read-only?). Send again when it's fixed"
+            self.msgs_dirty = self.dirty = self.urgent = True
 
     # ---- the link thread
     def _set(self, state, error=""):
