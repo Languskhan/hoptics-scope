@@ -69,6 +69,7 @@ REPLY_ID = re.compile(r"[0-9a-f]{8}")
 PIN_OK = re.compile(r"[0-9]{6}")
 TRUST_OK = re.compile(r"[0-9a-f]{8,32}")
 HX_POLL = 8                 # seconds between reads of a Hoptics MT radio (it refreshes its data every 3 s)
+HX_WARMUP, HX_WARMUP_STEP = 30, 3.5   # a radio answering 503 "starting": keep asking this long, this often
 HX_MAX_BODY = 512 * 1024
 HX_PORTS = {"text": 1, "position": 3, "nodeinfo": 4, "routing": 5, "telemetry": 67, "trace": 70}
 
@@ -660,14 +661,24 @@ class HopticsMtClient:
             raise LinkError("the radio wants HTTPS but it isn't ready yet")
         raise LinkError(f"the radio said: {self._err(body, f'HTTP {st}')}")
 
-    def snapshot(self):
-        for attempt in (0, 1):
+    def snapshot(self, stop=None):
+        relogged, warm_until = False, time.monotonic() + HX_WARMUP
+        while True:
             st, _, body = self._req("GET", "/json/hoptics")
-            if st == 401 and attempt == 0:             # session ended (20 min idle, new PIN, radio restarted)
+            if st == 401 and not relogged:             # session ended (20 min idle, new PIN, radio restarted)
+                relogged = True
                 self.login()
                 continue
             if st == 503:
-                raise LinkError("the radio is still starting (its dashboard data isn't ready yet)")
+                # The radio builds this data only while someone is reading it: after a quiet spell the first read
+                # answers 503 "starting" and the data is ready ~3 s later. Each read keeps it building, so ask again.
+                if time.monotonic() < warm_until:
+                    if stop is None:
+                        time.sleep(HX_WARMUP_STEP)
+                    elif stop.wait(HX_WARMUP_STEP):
+                        raise LinkError("stopping")
+                    continue
+                raise LinkError("the radio isn't sending its dashboard data (is it on its home screen? It only builds it there)")
             if st == 404:
                 raise HoldError("that address isn't a Hoptics MT radio (no /json/hoptics). For stock Meshtastic, pick Node Wi-Fi")
             if st != 200:
@@ -679,7 +690,6 @@ class HopticsMtClient:
             if not isinstance(j, dict) or j.get("v") != 1:
                 raise LinkError("this Hoptics MT version sends data Scope doesn't know (update Scope or the radio)")
             return j
-        raise LinkError("the radio keeps ending the session")
 
     def send(self, ch, text):
         """'' when the radio took it; 'busy' to try again shortly; otherwise why it was refused."""
@@ -936,7 +946,7 @@ class Mesh:
         while not self.stop.is_set():
             now = time.time()
             if now >= next_poll:
-                j = cl.snapshot()
+                j = cl.snapshot(self.stop)
                 with self.lock:
                     self._apply_hx(j, now)
                     if self.state != "live":
