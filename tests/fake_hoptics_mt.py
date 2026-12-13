@@ -103,6 +103,9 @@ class H(BaseHTTPRequestHandler):
                 return self._json(401, {"error": "Sign in with the PIN on the radio"})
             if len(body) < 3 or body[1] != "\n" or body[0] not in "01234567":
                 return self._json(400, {"error": "Bad channel"})
+            raw = body[2:].encode("utf-8")              # firmware hxCleanText: 1-200 bytes, valid UTF-8, no control chars
+            if not raw or len(raw) > 200 or any(c < 0x20 or c == 0x7f for c in raw):
+                return self._json(400, {"error": "Type 1 to 200 bytes of text, no control characters"})
             if time.time() - state["last_send"] < 2:
                 return self._json(429, {"error": "One message every 2 seconds"})
             state["last_send"] = time.time()

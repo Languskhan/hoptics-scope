@@ -101,6 +101,24 @@ try:
     hits = [x for x in snap.snapshot()["chat"] if x["text"] == "hoptics scope test"]
     assert len(hits) == 1, f"radio got it {len(hits)} times"
 
+    # 5b. multi-line text and a long emoji message: the radio refuses control characters and >200 bytes, so Scope
+    # turns line breaks into spaces and trims at a whole character
+    sd2 = tempfile.mkdtemp()
+    mt = m.Mesh(cfg, sd2); mt.start()
+    t0 = time.time()
+    while time.time() - t0 < 25 and mt.state != "live":
+        time.sleep(0.2)
+    mt.take_outbox(m.outbox([{"id": "cafe0003", "to": m.BROADCAST, "ch": 1, "text": "line one\nline two\tend"},
+                             {"id": "cafe0004", "to": m.BROADCAST, "ch": 1, "text": "📡" * 80}]))
+    while time.time() - t0 < 40 and not all(any(x.get("id") == i and x.get("st") in ("sent", "failed") for x in mt.msgs) for i in ("cafe0003", "cafe0004")):
+        time.sleep(0.3)
+    mt.stop.set()
+    st = {x["id"]: (x.get("st"), x.get("err")) for x in mt.msgs if x.get("id") in ("cafe0003", "cafe0004")}
+    assert st == {"cafe0003": ("sent", None), "cafe0004": ("sent", None)}, st
+    got = [x["text"] for x in snap.snapshot()["chat"]]
+    assert "line one line two end" in got, got[-3:]
+    assert "📡" * 50 in got, [len(x.encode()) for x in got[-3:]]
+
     # 6. DMs are refused with a reason, never sent
     dm = m.Mesh(cfg, tempfile.mkdtemp()); dm.start()
     t0 = time.time()
