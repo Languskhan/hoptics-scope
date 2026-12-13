@@ -58,6 +58,36 @@ for k in range(300):
 s = col.snapshot(c)
 assert len(s["observers"]) <= n.MAX_OBS and len(s["recent"]) == n.MAX_RECENT and s["unique"] == 300 and s["reports"] == 300, (len(s["observers"]), s["unique"])
 json.dumps(s)
+assert len(s["msgs"]) == 300 and all(v[0] == 1 for v in s["msgs"].values()), "each channel packet heard by one observer"
+
+# ---- Verified in chat: distinct observers per text packet, your own boards not counted
+col = n.Collector(["A1B2C3D4E5F6"])
+grp = n.decode(bytes([0x15, 0]) + b"hello mesh")          # flood group text
+for oid in ("A1B2C3D4E5F6", "111111111111", "222222222222", "222222222222", "333333333333"):
+    col.add(dict(grp, obs=oid, name="o", snr=1.0, rssi=-90))
+dm = n.decode(bytes([0x09, 0]) + b"secret-ish")             # flood DM
+col.add(dict(dm, obs="111111111111", name="o", snr=None, rssi=None))
+s = col.snapshot(c)
+assert s["msgs"][grp["hash"]][0] == 3 and s["msgs"][dm["hash"]][0] == 1, s["msgs"]
+col.set_mine([])
+assert col.snapshot(c)["msgs"][grp["hash"]][0] == 4
+# per-message observer cap, table cap and the 15-minute window
+for k in range(n.MAX_MSG_OBS + 20):
+    col.add(dict(grp, obs="%012X" % (0xABC000 + k), name="", snr=None, rssi=None))
+assert col.snapshot(c)["msgs"][grp["hash"]][0] == n.MAX_MSG_OBS
+for k in range(n.MAX_MSGS + 50):
+    col.add(dict(n.decode(bytes([0x15, 0]) + k.to_bytes(4, "big")), obs="444444444444", name="", snr=None, rssi=None))
+assert len(col.msgs) <= n.MAX_MSGS and len(col.snapshot(c)["msgs"]) <= n.MAX_MSGS
+for e in col.msgs.values():
+    e["t"] -= n.MSG_WINDOW + 1
+assert col.snapshot(c)["msgs"] == {}
+col.add(dict(grp, obs="555555555555", name="", snr=None, rssi=None))
+assert len(col.msgs) == 1, "stale entries are dropped on the next new message"
+# region filter: reports from other regions never count
+col = n.Collector()
+col.add(dict(grp, obs="666666666666", region="LAX", name="", snr=None, rssi=None), keep={"SMF"})
+assert col.snapshot(c)["msgs"] == {}
+json.dumps(col.snapshot(c))
 
 # ---- fake CoreScope WebSocket server
 def ws_frame(op, data, fin=True):

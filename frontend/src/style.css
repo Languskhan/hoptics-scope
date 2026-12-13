@@ -263,6 +263,7 @@ button { cursor: pointer; }
 .msg:not(.mine) .msg-meta { justify-content: flex-start; margin-left: 4px; }
 .det { display: inline-flex; gap: 6px; align-items: center; border: 1px solid currentColor; background: rgba(0, 0, 0, .2); border-radius: 99px; padding: 2px 9px; font-size: 11.5px; }
 .det:hover { background: rgba(150, 185, 230, .1); }
+.verified { display: inline-flex; gap: 4px; align-items: center; color: var(--good); font-weight: 600; font-size: 11.5px; }
 .composer { display: flex; gap: 10px; align-items: flex-end; padding: 12px 14px; border-top: 1px solid var(--line); }
 .composer-in { flex: 1; resize: none; max-height: 120px; background: rgba(4, 8, 14, .6); border: 1px solid var(--line2); border-radius: 14px; padding: 11px 14px; outline: none; }
 .composer-in:focus { border-color: rgba(95, 225, 255, .5); box-shadow: 0 0 0 4px rgba(95, 225, 255, .1); }
