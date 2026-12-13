@@ -19,8 +19,9 @@ def free_port():
     return p
 
 
-def start_radio(port):
-    p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "tests", "fake_hoptics_mt.py"), str(port), PIN], stdout=subprocess.PIPE, text=True)
+def start_radio(port, away=False):
+    env = dict(os.environ, FAKE_HX_AWAY="1" if away else "0")
+    p = subprocess.Popen([sys.executable, "-I", os.path.join(ROOT, "tests", "fake_hoptics_mt.py"), str(port), PIN], stdout=subprocess.PIPE, text=True, env=env)
     assert "fake Hoptics MT" in p.stdout.readline()
     return p
 
@@ -36,7 +37,9 @@ try:
     data = tempfile.mkdtemp()
     c = client(port, data)
     c.login()
-    j = c.snapshot()
+    t0 = time.monotonic()
+    j = c.snapshot()                         # first read after a quiet spell: the radio answers 503 "starting" first
+    assert time.monotonic() - t0 >= 3, "expected the radio's warm-up 503 to be waited out"
     assert j["v"] == 1 and j["me"] == "!1a2b3c4d"
     tf = os.path.join(data, "mt_cert.json")
     assert os.stat(tf).st_mode & 0o777 == 0o600
@@ -98,6 +101,24 @@ try:
     hits = [x for x in snap.snapshot()["chat"] if x["text"] == "hoptics scope test"]
     assert len(hits) == 1, f"radio got it {len(hits)} times"
 
+    # 5b. multi-line text and a long emoji message: the radio refuses control characters and >200 bytes, so Scope
+    # turns line breaks into spaces and trims at a whole character
+    sd2 = tempfile.mkdtemp()
+    mt = m.Mesh(cfg, sd2); mt.start()
+    t0 = time.time()
+    while time.time() - t0 < 25 and mt.state != "live":
+        time.sleep(0.2)
+    mt.take_outbox(m.outbox([{"id": "cafe0003", "to": m.BROADCAST, "ch": 1, "text": "line one\nline two\tend"},
+                             {"id": "cafe0004", "to": m.BROADCAST, "ch": 1, "text": "📡" * 80}]))
+    while time.time() - t0 < 40 and not all(any(x.get("id") == i and x.get("st") in ("sent", "failed") for x in mt.msgs) for i in ("cafe0003", "cafe0004")):
+        time.sleep(0.3)
+    mt.stop.set()
+    st = {x["id"]: (x.get("st"), x.get("err")) for x in mt.msgs if x.get("id") in ("cafe0003", "cafe0004")}
+    assert st == {"cafe0003": ("sent", None), "cafe0004": ("sent", None)}, st
+    got = [x["text"] for x in snap.snapshot()["chat"]]
+    assert "line one line two end" in got, got[-3:]
+    assert "📡" * 50 in got, [len(x.encode()) for x in got[-3:]]
+
     # 6. DMs are refused with a reason, never sent
     dm = m.Mesh(cfg, tempfile.mkdtemp()); dm.start()
     t0 = time.time()
@@ -110,4 +131,17 @@ try:
     assert x["st"] == "failed" and "direct messages" in x["err"], x
 finally:
     radio.terminate()
+
+# 7. a radio left on another screen never builds its data: Scope says so clearly instead of looping silently
+port2 = free_port()
+away = start_radio(port2, away=True)
+try:
+    m.HX_WARMUP = 6
+    c = client(port2, tempfile.mkdtemp()); c.login()
+    try:
+        c.snapshot(); raise AssertionError("snapshot from a radio away from its home screen")
+    except m.LinkError as e:
+        assert "home screen" in str(e), e
+finally:
+    away.terminate()
 print("Hoptics MT link tests passed")
