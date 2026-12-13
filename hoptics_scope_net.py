@@ -36,6 +36,10 @@ MAX_OBS = 200
 MAX_RECENT = 60
 MAX_SEEN = 4000
 MAX_MINE = 32
+MAX_MSGS = 400             # text messages (DM and channel) tracked for "Verified" in chat...
+MSG_WINDOW = 900           # ...for 15 minutes after an observer first reports them
+MAX_MSG_OBS = 64           # distinct observers counted per message
+MSG_TYPES = (2, 5)         # PAYLOAD_TYPE_TXT_MSG (DM) and PAYLOAD_TYPE_GRP_TXT (channel)
 TIMEOUT = 20
 HEX = re.compile(r"[0-9A-Fa-f]+")
 REGION = re.compile(r"[A-Za-z0-9.?]{1,12}")
@@ -193,6 +197,7 @@ class Collector:
         self.obs = {}
         self.recent = collections.OrderedDict()
         self.seen = collections.OrderedDict()
+        self.msgs = collections.OrderedDict()   # text packet hash -> {"t", "o": observer ids}, for chat's Verified mark
         self.minutes = collections.deque(maxlen=60)
         self.types = collections.Counter()
         self.reports = self.unique = self.skipped = self.filtered = 0
@@ -258,6 +263,14 @@ class Collector:
                     self.recent.popitem(last=False)
             if len(r["heard"]) < 12 and all(h["id"] != d["obs"] for h in r["heard"]):
                 r["heard"].append({"id": d["obs"], "snr": d["snr"], "hops": d["hops"]})
+            if d["type"] in MSG_TYPES:
+                e = self.msgs.get(k)
+                if e is None:
+                    e = self.msgs[k] = {"t": now, "o": set()}
+                    while len(self.msgs) > MAX_MSGS or (self.msgs and next(iter(self.msgs.values()))["t"] < now - MSG_WINDOW):
+                        self.msgs.popitem(last=False)
+                if len(e["o"]) < MAX_MSG_OBS:
+                    e["o"].add(d["obs"])
 
     def _regions(self):
         """Every region seen in the directory or the feed: its name, centre, observer count and reports."""
@@ -292,6 +305,8 @@ class Collector:
                                "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine,
                                "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
                 "recent": list(reversed([dict(r, heard=list(r["heard"])) for r in self.recent.values()])),
+                # text packets only: hash -> [observers that heard it, not counting your own boards; first heard]
+                "msgs": {k: [len(e["o"] - self.mine), e["t"]] for k, e in self.msgs.items() if e["t"] >= now - MSG_WINDOW},
             }
 
 

@@ -632,6 +632,8 @@ views.settings = (root) => {
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
       opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),
       opt('sound', 'Sound for new messages', [['off', 'Off'], ['dm', 'Direct only'], ['all', 'All messages']], 'A soft chime while Scope is open'),
+      opt('verify', 'Verified mark', [[true, 'On'], [false, 'Off']], 'Needs Hoptics Network on (e.g. SacMesh)'),
+      opt('verifyN', 'Observers needed', [[1, '1'], [2, '2'], [3, '3'], [5, '5']], 'Your own boards don\'t count'),
       opt('refresh', 'Dashboard refresh', [[30, '30 s'], [15, '15 s'], [60, '60 s']])),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Dashboard' })),
       h('p', { class: 'fine', text: 'Press Customize on the Command Deck to move, resize, hide and add widgets. Your layout is saved in this browser; "Make this the default for everyone" shares it with other browsers that haven\'t customised theirs.' }),

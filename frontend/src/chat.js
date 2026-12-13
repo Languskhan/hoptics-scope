@@ -1,7 +1,7 @@
 // Hoptics Scope — companion chat over openHop's /ws/companion_frame, with Message Detective.
 import Connection from '../node_modules/@liamcottle/meshcore.js/src/connection/connection.js';
 import Constants from '../node_modules/@liamcottle/meshcore.js/src/constants.js';
-import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter } from './core.js';
+import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, service } from './core.js';
 
 // Only these companion commands may leave the page. Key export/import, reboot,
 // radio/tx changes, CLI and raw data are refused here, whatever code asks.
@@ -146,6 +146,24 @@ export const chat = (() => {
     }
     while (pending.length && now - pending[0].t > 300) pending.shift();
   });
+  // ---------- Verified: observers on Hoptics Network (e.g. SacMesh's CoreScope) heard it ----------
+  // The service lists the text packets observers reported in the last 15 minutes, with how many
+  // different observers heard each one (your own boards not counted). Counts only ever go up here,
+  // so a message stays Verified after the feed forgets it.
+  service.on('change', (snap) => {
+    const seen = snap?.network?.msgs, src = snap?.network?.settings?.net_source;
+    if (!seen || typeof seen !== 'object' || Array.isArray(seen) || !src || src === 'off') return;
+    let changed = false;
+    for (const list of s.convos.values()) {
+      for (const m of list) {
+        if (!m.mine || !m.hash) continue;
+        const k = String(m.hash).toUpperCase().slice(0, 16), e = Object.hasOwn(seen, k) ? seen[k] : null;
+        const n = Array.isArray(e) && Number.isInteger(e[0]) ? Math.min(Math.max(e[0], 0), 999) : 0;
+        if (n > (m.obs || 0)) { m.obs = n; changed = true; }
+      }
+    }
+    if (changed) bus.emit('change');
+  });
   function onAck(p) {
     const m = pending.find((x) => x.ack === p.ackCode);
     if (!m) return;
@@ -226,9 +244,22 @@ export function explain(m) {
   }
 }
 
+// Verified mark: on/off and how many observers it takes (Settings > Chat), and whether a feed is on.
+export function verifyInfo(m) {
+  const net = service.st.snap?.network?.settings;
+  const need = [1, 2, 3, 5].includes(Number(prefs.get('verifyN'))) ? Number(prefs.get('verifyN')) : 2;
+  const feedOn = !!net && net.net_source && net.net_source !== 'off';
+  let host = '';
+  try { host = new URL(String(net?.net_url || '')).hostname.toLowerCase(); } catch { /* not a URL */ }
+  const where = feedOn && net.net_source === 'corescope' && (host === 'sacmesh.org' || host.endsWith('.sacmesh.org')) ? 'SacMesh' : 'Hoptics Network';
+  const n = m?.obs || 0;
+  return { on: prefs.get('verify') !== false, feedOn, need, n, where, ok: prefs.get('verify') !== false && feedOn && n >= need };
+}
+
 // ---------- view ----------
 export function chatView(root, { drawer, compact = false }) {
   let unsub = chat.on('change', () => schedule());
+  const unquick = prefs.get('verify') !== false ? service.quick(true) : () => {};   // fresher observer counts while chat is open
   chat.loadCompanions();
   const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
@@ -303,7 +334,7 @@ export function chatView(root, { drawer, compact = false }) {
   }
   function paintThread(s) {
     const msgs = s.convos.get(s.active) || [];
-    const tsig = `${s.active}|` + msgs.map((m) => `${m.t}:${m.stage || ''}:${m.repeats?.length || 0}:${m.hops ?? ''}`).join('|');
+    const tsig = `${s.active}|${verifyInfo().need}|${verifyInfo().feedOn}|` + msgs.map((m) => `${m.t}:${m.stage || ''}:${m.repeats?.length || 0}:${m.hops ?? ''}:${m.obs || 0}`).join('|');
     if (tsig === threadSig) return;
     threadSig = tsig;
     const t = shell.thread, switched = shownKey !== s.active;
@@ -314,7 +345,7 @@ export function chatView(root, { drawer, compact = false }) {
   }
   function lastText(k) { const l = chat.s.convos.get(k); return l?.length ? l.at(-1).text.slice(0, 40) : ''; }
   function bubble(m) {
-    const ex = m.mine ? explain(m) : null;
+    const ex = m.mine ? explain(m) : null, v = m.mine ? verifyInfo(m) : null;
     return h('div', { class: `msg${m.mine ? ' mine' : ''}` },
       !m.mine ? h('div', { class: 'msg-from', text: m.from }) : null,
       h('div', { class: 'msg-b', text: m.text }),
@@ -322,12 +353,15 @@ export function chatView(root, { drawer, compact = false }) {
         h('span', { text: clock(m.t) }),
         m.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detective(m) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
           : h('span', { text: `${m.hops === 'direct' ? 'direct' : m.hops != null ? `${m.hops} hop${m.hops === 1 ? '' : 's'}` : ''}${m.snr != null ? ` · ${m.snr} dB` : ''}` }),
+        v?.ok ? h('span', { class: 'verified', title: `Heard by ${v.n} ${v.where} observer${v.n === 1 ? '' : 's'}` }, icon('check', 13), 'Verified') : null,
         !m.mine && chat.s.active?.[0] === 'c' && m.from !== 'Unknown' ? h('button', { class: 'reply-btn', type: 'button', 'aria-label': `Reply to ${m.from}`, onclick: () => reply(m) }, icon('reply', 12), 'Reply') : null));
   }
   function detective(m) {
     const ex = explain(m);
     const steps = [['Sent to companion', m.stage !== 'sending' && m.stage !== 'failed'], ['Heard on the air', !!m.hash], ['Repeated by others', m.repeats.length > 0], ['Receipt', m.stage === 'delivered']];
     if (m.kind === 'ch') steps.pop();
+    const v = verifyInfo(m);
+    if (v.on) steps.push([`Verified: ${v.need}+ ${v.where} observer${v.need === 1 ? '' : 's'} heard it`, v.ok]);
     drawer(`Message Detective`, h('div', null,
       h('div', { class: `verdict t-${ex.tone}` }, h('b', { text: ex.title }), h('p', { text: ex.text })),
       h('blockquote', { class: 'quote', text: m.text }),
@@ -335,7 +369,10 @@ export function chatView(root, { drawer, compact = false }) {
       h('dl', { class: 'kv' },
         kv('Sent', clock(m.t)), kv('Kind', m.kind === 'ch' ? 'Channel' : 'Direct message'),
         kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
-        kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—')),
+        kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—'),
+        v.on && v.feedOn ? kv('Observers heard it', `${v.n} (Verified at ${v.need})`) : null),
+      v.on && !v.feedOn ? h('p', { class: 'fine', text: 'To verify messages, turn on Hoptics Network (Network page, CoreScope feed such as SacMesh).' }) : null,
+      v.on && v.feedOn && !v.ok && m.hash ? h('p', { class: 'fine', text: `Not verified yet. Observer reports can take a few seconds to arrive; Scope keeps checking for 15 minutes. Your own boards don't count.` }) : null,
       m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,
       (m.stage === 'unconfirmed' || m.stage === 'failed') ? retryRow(m) : null));
   }
@@ -364,5 +401,5 @@ export function chatView(root, { drawer, compact = false }) {
   }
   const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];
   render();
-  return () => { unsub(); cancelAnimationFrame(frame); };
+  return () => { unsub(); unquick(); cancelAnimationFrame(frame); };
 }
