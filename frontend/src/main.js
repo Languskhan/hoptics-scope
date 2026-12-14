@@ -38,6 +38,9 @@ const pktStats = (hours) => cached(`p${hours}`, () => api(`/api/packet_stats?hou
 const routeStats = (hours) => cached(`r${hours}`, () => api(`/api/route_stats?hours=${hours}`));
 const series = (m, type) => m?.series?.find((s) => s.type === type)?.data || [];
 
+// MeshCore's "neighbours" are the repeaters a node hears directly (zero hops), as its `neighbors` command lists them.
+// openHop's table holds every node whose advert it has heard, from any distance, so that total is "nodes known".
+const direct = (nb) => nb.filter((n) => n.zero && n.repeater);
 function neighbours() {
   const st = state.stats, me = st?.config?.repeater;
   const lat0 = me?.latitude, lon0 = me?.longitude, haveMe = lat0 && lon0;
@@ -164,7 +167,7 @@ const W = {
           h('span', { class: 'chip', text: `Up ${dur(st?.uptime_seconds)}` }),
           rep.max_flood_hops ? h('span', { class: 'chip', text: `Max ${rep.max_flood_hops} hops` }) : null),
         h('div', { class: 'hero-stats' },
-          stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Neighbours', num(nb.length)), stat('Zero-hop', num(nb.filter((n) => n.zero).length))),
+          stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Direct neighbours', num(direct(nb).length)), stat('Nodes known', num(nb.length))),
         h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), ` RF is ${nv.label.toLowerCase()} at ${num(st?.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
       h('button', { class: 'hero-r', type: 'button', onclick: () => go('nodes'), 'aria-label': 'Open the scope' }, radar(nb.map((n) => ({ ...n })), { size: 300, sweep: prefs.get('motion') }), h('span', { class: 'hero-r-l', text: 'Open scope' }))));
   } },
@@ -172,7 +175,7 @@ const W = {
   fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') })) },
   drops: { title: 'Drop rate', desc: 'Share of packets not repeated.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => { const d = st ? (st.dropped_count / Math.max(1, st.rx_count)) * 100 : null; return tile({ label: 'Drop rate', value: num(d, 1), unit: '%', tone: d > 40 ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: `${num(st?.dropped_count)} dropped of ${num(st?.rx_count)}`, onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Drops are usually healthy: duplicates already sent, packets past the hop limit, or ones that score too low. A sudden jump is worth a look.') }); }) },
   signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa decodes below 0 dB; above +5 dB is a strong link.', ' dB') })) },
-  neigh: { title: 'Neighbours', desc: 'MeshCore nodes your repeater hears.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb, m1 }) => tile({ label: 'Neighbours', value: num(nb.length), tone: 'c1', sparkVals: sv(m1, 'neighbor_count'), sub: `${nb.filter((n) => n.repeater).length} repeaters · ${nb.filter((n) => n.zero).length} heard directly`, onClick: () => go('nodes') })) },
+  neigh: { title: 'Direct neighbours', desc: 'Repeaters your repeater hears directly, and how many nodes it knows in all.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb }) => tile({ label: 'Direct neighbours', value: num(direct(nb).length), tone: 'c1', sub: `${num(nb.length)} nodes known · ${nb.filter((n) => n.repeater).length} repeaters`, onClick: () => go('nodes') })) },
   noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
   traffic: { title: 'Traffic chart', desc: 'Packets over time: stacked area, lines or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => {
     const st = styled('traffic', [['area', 'Stacked'], ['lines', 'Lines'], ['heat', 'Week heatmap']], (s) => s === 'heat'
@@ -206,16 +209,16 @@ const W = {
       ring((hw?.memory?.usage_percent || 0) / 100, { label: `${num(hw?.memory?.usage_percent)}%`, sub: 'Memory', tone: 'c2' }),
       ring(Math.min(1, (hw?.temperatures?.cpu_thermal || 0) / 85), { label: tempText(hw?.temperatures?.cpu_thermal), sub: 'CPU temp', tone: (hw?.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'c3' })));
     c.classList.add('clickable-card'); c.addEventListener('click', () => go('system')); el.append(c); } },
-  nbrs: { title: 'Neighbours chart', desc: 'Your neighbours as a table, honeycomb, radar or link-quality chart.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el, { nb }) => {
+  nbrs: { title: 'Nodes chart', desc: 'The nodes your repeater has heard as a table, honeycomb, radar or link-quality chart.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el, { nb }) => {
     const list = nb.map((n) => ({ ...n, lastText: ago(n.last), onClick: () => nodeDrawer(n) }));
     const st = styled('nbrs', [['table', 'Table'], ['honey', 'Honeycomb'], ['radar', 'Radar'], ['scatter', 'Link quality']], (s) => {
       if (s === 'honey') return honeycomb(list.slice().sort((a, b) => (b.snr ?? -99) - (a.snr ?? -99)));
       if (s === 'scatter') return linkScatter(list);
       if (s === 'radar') return h('div', { class: 'nb-radar' }, radar(list, { size: 360, sweep: prefs.get('motion') }));
       const recent = list.slice().sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 10);
-      return recent.length ? nbTable(recent) : h('div', { class: 'empty', text: 'No neighbours heard yet' });
+      return recent.length ? nbTable(recent) : h('div', { class: 'empty', text: 'No nodes heard yet' });
     });
-    el.append(styledCard(`Neighbours · ${nb.length}`, null, st));
+    el.append(styledCard(`Nodes known · ${nb.length} · ${direct(nb).length} direct neighbours`, null, st));
     st.seg.after(h('button', { class: 'linkish', type: 'button', onclick: () => go('nodes'), text: 'All nodes' })); } },
   clock: { live: true, title: 'Clock', desc: 'A big clock with date and repeater uptime. Good on a wall display.', sizes: ['s', 'm', 'l'], size: 'm', render: (el, { st }) => {
     const t = h('b', { class: 'bigclock' }), d = h('span', { class: 'muted' });
@@ -231,7 +234,7 @@ const W = {
     paint(); const un = feed.on('packet', paint), un2 = feed.on('seed', paint);
     el.append(card('Latest packets', h('button', { class: 'linkish', type: 'button', onclick: () => go('live'), text: 'All traffic' }), list)); return () => { un(); un2(); };
   } },
-  map: { live: true, title: 'Mini map', desc: 'The Doppler map of your neighbours (and Meshtastic nodes).', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { st, nb }) => {
+  map: { live: true, title: 'Mini map', desc: 'The Doppler map of the nodes your repeater has heard (and Meshtastic nodes).', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { st, nb }) => {
     const rep = st?.config?.repeater || {};
     if (!rep.latitude || !rep.longitude) { el.append(card('Map', null, h('div', { class: 'empty', text: 'Set your repeater location in openHop to see the map.' }))); return null; }
     const mp = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: st?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) });
@@ -518,13 +521,13 @@ function packetDrawer(p) {
 
 // ---------- nodes ----------
 views.nodes = (root) => {
-  let sort = 'last', q = '';
+  let sort = 'last', q = '', only = false;
   const nb = neighbours();
   const withLoc = nb.filter((n) => n.km != null);
   const rep = state.stats?.config?.repeater || {};
   let mapEl = null;
   const scope = h('section', { class: 'card glass scope-card' },
-    h('header', { class: 'card-h' }, h('h3', { text: 'Doppler map' }), h('span', { class: 'muted', text: `${withLoc.length} of ${nb.length} neighbours placed · scroll or pinch to zoom, drag to move` })),
+    h('header', { class: 'card-h' }, h('h3', { text: 'Doppler map' }), h('span', { class: 'muted', text: `${withLoc.length} of ${nb.length} nodes placed · scroll or pinch to zoom, drag to move` })),
     rep.latitude && rep.longitude
       ? (mapEl = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: state.stats?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) }))
       : h('div', { class: 'empty big', text: 'Set your repeater location in openHop to see the map.' }),
@@ -534,11 +537,12 @@ views.nodes = (root) => {
   const cols = [['name', 'Name'], ['type', 'Type'], ['snr', 'SNR'], ['rssi', 'RSSI'], ['km', 'Distance'], ['deg', 'Bearing'], ['last', 'Last heard'], ['adverts', 'Adverts']];
   const search = h('input', { class: 'search', placeholder: 'Find a node', 'aria-label': 'Find a node' });
   search.addEventListener('input', () => { q = search.value.toLowerCase(); draw(); });
+  const onlyBtn = h('button', { class: 'btn ghost sm', type: 'button', 'aria-pressed': 'false', onclick: () => { only = !only; onlyBtn.setAttribute('aria-pressed', String(only)); onlyBtn.classList.toggle('on', only); draw(); }, text: 'Direct neighbours only' });
   function draw() {
     const had = document.activeElement === search;
-    const rows = nb.filter((n) => !q || n.name.toLowerCase().includes(q) || n.pk.startsWith(q))
+    const rows = (only ? direct(nb) : nb).filter((n) => !q || n.name.toLowerCase().includes(q) || n.pk.startsWith(q))
       .sort((a, b) => sort === 'name' || sort === 'type' ? String(a[sort]).localeCompare(String(b[sort])) : (sort === 'km' ? (a.km ?? 1e9) - (b.km ?? 1e9) : (b[sort] ?? -1e9) - (a[sort] ?? -1e9)));
-    clear(list).append(h('header', { class: 'card-h' }, h('h3', { text: `Neighbours · ${nb.length}` }), search),
+    clear(list).append(h('header', { class: 'card-h' }, h('h3', { text: `Nodes known · ${nb.length} · ${direct(nb).length} direct neighbours` }), onlyBtn, search),
       h('div', { class: 'ntable', role: 'table' },
         h('div', { class: 'nrow head', role: 'row' }, cols.map(([k, l]) => h('button', { type: 'button', class: sort === k ? 'on' : '', onclick: () => { sort = k; draw(); }, text: l }))),
         rows.slice(0, 400).map((n) => { const lq = linkQuality(n.snr); return h('button', { class: 'nrow', type: 'button', role: 'row', onclick: () => nodeDrawer(n) },
