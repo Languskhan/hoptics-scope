@@ -609,9 +609,12 @@ views.system = (root) => {
       h('dl', { class: 'kv cols' }, [['Kernel', hw.system?.kernel], ['System uptime', dur(hw.system?.uptime)], ['Load (1/5/15 min)', hw.cpu?.load_avg ? Object.values(hw.cpu.load_avg).map((x) => num(x, 2)).join(' · ') : '—'], ['Network sent', bytes(hw.network?.bytes_sent)], ['Network received', bytes(hw.network?.bytes_recv)], ['CPU clock', hw.cpu?.frequency ? `${num(hw.cpu.frequency)} MHz` : '—']].map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v ?? '—' })]))),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Companions' })), comps),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Scope security' }), icon('shield')),
-      h('ul', { class: 'checks' }, ['Runs entirely in your browser; adds no service or port to the Pi', 'Loads nothing from the internet (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'Messages stay in memory for this session only'].map((t) => h('li', { text: t }))))));
+      h('ul', { class: 'checks' }, ['Its service on the Pi opens no network port', 'The page loads nothing from the internet unless you turn on the street map (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'MeshCore chat stays in this browser session; Meshtastic keeps its last 200 messages on the Pi'].map((t) => h('li', { text: t }))))));
+  // openHop's is_running is never set for its companions (the bridge is never start()ed), so it can't show health.
+  // Green means Scope's Chat is linked to that companion right now; offline_queue_size is the queue's capacity, not a count.
+  const linked = (c) => chat.s.status === 'online' && chat.s.name === c.companion_name;
   api('/api/companion/').then((list) => {
-    clear(comps).append(...(list || []).map((c) => h('div', { class: 'comp' }, h('i', { class: `dot t-${c.is_running ? 'good' : 'bad'}` }), h('div', null, h('b', { text: c.node_name || c.companion_name }), h('small', { text: `${c.companion_name} · ${num(c.contacts_count)} contacts · ${num(c.channels_count)} channels · ${num(c.offline_queue_size)} queued` })))));
+    clear(comps).append(...(list || []).map((c) => h('div', { class: 'comp' }, h('i', { class: `dot t-${linked(c) ? 'good' : 'mute'}` }), h('div', null, h('b', { text: c.node_name || c.companion_name }), h('small', { text: `${c.companion_name} · ${num(c.contacts_count)} contacts · ${num(c.channels_count)} channels${linked(c) ? ' · linked in Chat' : ''}` })))));
   }).catch(() => clear(comps).append(h('div', { class: 'empty', text: 'Companion list unavailable' })));
 };
 

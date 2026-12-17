@@ -302,7 +302,7 @@ export function chatView(root, { drawer, compact = false }) {
   function render() {
     const s = chat.s;
     if (s.status !== 'online') {
-      const sig = `${s.status}|${s.error}|${s.companions.map((c) => c.companion_name + c.is_running).join()}`;
+      const sig = `${s.status}|${s.error}|${s.companions.map((c) => c.companion_name).join()}`;
       if (shellFor !== sig) { shellFor = sig; shell = null; clear(root).append(gate(s)); }
       return;
     }
@@ -391,7 +391,7 @@ export function chatView(root, { drawer, compact = false }) {
     return h('div', null, row, note);
   }
   function gate(s) {
-    const sel = h('select', { class: 'select', 'aria-label': 'Companion' }, s.companions.map((c) => h('option', { value: c.companion_name, text: `${c.node_name || c.companion_name}${c.is_running ? '' : ' (stopped)'}` })));
+    const sel = h('select', { class: 'select', 'aria-label': 'Companion' }, s.companions.map((c) => h('option', { value: c.companion_name, text: c.node_name || c.companion_name })));
     const msg = { off: 'The companion link carries your chat. openHop lets one app hold it at a time, so connecting here will sign out the MeshCore app or another console using it.', connecting: 'Opening the companion link…', evicted: 'Another app took the companion link. That is normal when you open the MeshCore app or another console.', error: s.error }[s.status];
     return h('div', { class: 'gate glass' }, h('div', { class: 'gate-ic' }, icon('link', 30)),
       h('h2', { text: s.status === 'evicted' ? 'Link taken by another app' : 'Connect your companion' }), h('p', { text: msg }),
