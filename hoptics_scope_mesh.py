@@ -13,8 +13,10 @@ Safety:
     position or node-info broadcasts.
   - Wi-Fi nodes must be on the local network (checked after name lookup).
   - Hoptics MT: HTTPS only, and the radio's certificate is pinned the first time after each Save (a different
-    certificate afterwards is refused, so nothing on the network can pose as the radio and take the PIN).
+    certificate afterwards is refused, so nothing on the network can pose as the radio and take the PIN). A damaged
+    certificate record is never replaced on its own: the link waits for the next Save.
     A wrong PIN stops Scope trying again until you save a new one, so it never locks you out of your radio.
+  - Messages older than 15 minutes are never handed to a radio, also after waiting in the queue or a busy answer.
   - A USB port is only opened if no other program has it open (so openHop's own radio
     can never be taken), and it is locked for exclusive use while Scope holds it.
 
@@ -58,6 +60,8 @@ HANDSHAKE_WAIT = 40
 DM_WAIT = 120               # seconds to wait for a delivery receipt
 CH_WAIT = 75                # seconds to wait for a rebroadcast to be heard
 SEND_GAP = 3                # seconds between messages Scope transmits
+STOPPED = "Scope stopped (settings saved or restarting) before it was sent"
+MSG_MAX_AGE = 900           # a page message older than 15 minutes is never handed to a radio, even if it waited in the queue
 HIST_EVERY = 300
 HIST_MAX = 288              # 24 hours of 5-minute samples
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]+")
@@ -68,6 +72,7 @@ MSG_ID = re.compile(r"[0-9a-f]{8,16}")
 REPLY_ID = re.compile(r"[0-9a-f]{8}")
 PIN_OK = re.compile(r"[0-9]{6}")
 TRUST_OK = re.compile(r"[0-9a-f]{8,32}")
+FP_OK = re.compile(r"[0-9a-f]{64}")
 HX_POLL = 8                 # seconds between reads of a Hoptics MT radio (it refreshes its data every 3 s)
 HX_WARMUP, HX_WARMUP_STEP = 30, 3.5   # a radio answering 503 "starting": keep asking this long, this often
 HX_MAX_BODY = 512 * 1024
@@ -571,16 +576,53 @@ class HopticsMtClient:
     def close(self):
         pass
 
-    # ---- the radio's certificate: trusted on the first connection after each Save, then it must never change
-    def _pinned(self):
+    # ---- the radio's certificate: trusted on the first connection after each Save, then it must never change.
+    # A missing record is first enrollment; a readable record from an earlier Save (another trust token) is
+    # replaced because that Save asked for it. A damaged or unreadable record is never quietly replaced: it is
+    # set aside and the link holds until the next Save (a new trust token) says to trust the radio again.
+    def _damaged_marks(self):
+        d, base = os.path.dirname(self.trust_file), os.path.basename(self.trust_file) + ".damaged-"
         try:
-            with open(self.trust_file, encoding="utf-8") as f:
-                t = json.load(f)
-            if isinstance(t, dict) and t.get("host") == self.host and t.get("trust") == self.trust and isinstance(t.get("fp"), str):
-                return t["fp"]
-        except (OSError, ValueError, RecursionError):
+            return [n[len(base):] for n in os.listdir(d) if n.startswith(base)]
+        except OSError:
+            return None                                 # can't even list the folder: treat as damaged
+
+    def _damaged(self):
+        """Set the bad record aside, tagged with the current Save, and hold until the next Save."""
+        tag = self.trust if TRUST_OK.fullmatch(self.trust or "") else "none"   # "none" never matches a Save's token
+        try:
+            os.replace(self.trust_file, f"{self.trust_file}.damaged-{tag}")
+        except FileNotFoundError:
             pass
-        return ""
+        except OSError:
+            pass                                        # still in place: it stays held either way
+        raise HoldError("Scope's saved record of the radio's certificate is damaged or unreadable, so it won't trust "
+                        "whatever answers now. Check the radio is yours and on its normal address, then press Save to trust it again")
+
+    def _pinned(self):
+        """The pinned fingerprint, or '' when this Save allows enrolling the radio's certificate."""
+        try:
+            with open(self.trust_file, "rb") as f:
+                raw = f.read(4097)
+        except FileNotFoundError:
+            marks = self._damaged_marks()
+            if marks is None or (marks and self.trust in marks) or (marks and not TRUST_OK.fullmatch(self.trust or "")):
+                self._damaged()                         # set aside since the last Save: still needs a new Save
+            return ""                                   # first enrollment, or the Save after a damaged record
+        except OSError:
+            self._damaged()
+        try:
+            t = json.loads(raw.decode("utf-8")) if len(raw) <= 4096 else None
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            t = None
+        if not (isinstance(t, dict) and isinstance(t.get("host"), str) and isinstance(t.get("trust"), str)
+                and isinstance(t.get("fp"), str) and FP_OK.fullmatch(t["fp"])):
+            self._damaged()
+        if t["trust"] != self.trust:
+            return ""                                   # a newer Save: trust the radio's certificate again
+        if t["host"] != self.host:
+            raise HoldError("the radio's address changed without a Save. Press Save in Scope > Meshtastic to trust the radio at the new address")
+        return t["fp"]
 
     def _check_cert(self, der):
         fp = hashlib.sha256(der or b"").hexdigest()
@@ -591,12 +633,19 @@ class HopticsMtClient:
         if not want:
             tmp = self.trust_file + ".tmp"
             try:
-                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump({"host": self.host, "trust": self.trust, "fp": fp}, f)
+                    f.flush()
+                    os.fsync(f.fileno())                # a power cut mustn't leave a half record (it would hold)
                 os.replace(tmp, self.trust_file)
             except OSError:
                 raise LinkError("couldn't save the radio's certificate on the Pi")
+            for mark in self._damaged_marks() or []:   # enrolled after a Save: the old bad record can go
+                try:
+                    os.unlink(f"{self.trust_file}.damaged-{mark}")
+                except OSError:
+                    pass
         self.fp = fp
 
     def _req(self, method, path, body=None, write=False):
@@ -837,11 +886,14 @@ class Mesh:
                 m = {"k": key, "id": it["id"], "t": now, "from": self.my.get("num"), "to": it["to"], "ch": it["ch"], "text": it["text"], "mine": True, "st": "sending"}
                 if it.get("reply"):
                     m["reply"] = f"{it['reply']:08x}"
-                if it["ts"] and abs(now - it["ts"] / 1000) > 900:
+                age = now - it["ts"] / 1000 if it["ts"] else 0.0
+                if abs(age) > MSG_MAX_AGE:
                     m["st"], m["err"] = "failed", "too old to send (the page and the Pi clocks disagree, or it waited too long)"
                 elif self.cfg["mt_mode"] == "off":
                     m["st"], m["err"] = "failed", "Meshtastic is off in Scope"
                 else:
+                    # rechecked just before each hand-over to the radio (queue waits, busy retries, slow polls)
+                    it = dict(it, exp=time.monotonic() + min(MSG_MAX_AGE, MSG_MAX_AGE - age))
                     fresh.append((it, m))
                 self.msgs.append(m)
                 self.msgs_dirty = self.dirty = self.urgent = True
@@ -883,7 +935,7 @@ class Mesh:
                 if self.link:
                     self.link.close()
                     self.link = None
-            self._fail_pending("the link to the node dropped before it answered")
+            self._fail_pending(STOPPED if self.stop.is_set() else "the link to the node dropped before it answered")
             if self.stop.wait(backoff):
                 break
             backoff = min(backoff * 2, 60)
@@ -953,12 +1005,33 @@ class Mesh:
                         self.state, self.error, self.since = "live", "", int(now)
                     self.dirty = True
                 next_poll = now + HX_POLL
+                if self.stop.is_set():                 # a poll can take ~30 s while the radio warms up
+                    break
             self._send_hx(cl)
             self._timeouts(now)
             if now - last_hist > HIST_EVERY:
                 self._sample(now)
                 last_hist = now
             self.stop.wait(0.5)
+
+    def _mark(self, mid, st, err):
+        with self.lock:
+            for m in self.msgs:
+                if m.get("id") == mid and m.get("mine"):
+                    m["st"], m["err"] = st, err
+                    break
+            self.msgs_dirty = self.dirty = self.urgent = True
+
+    def _cleared(self, it):
+        """Last check right before a message is handed to the radio: Scope isn't stopping, and it isn't too old.
+        False means it must not be sent (it has been marked failed)."""
+        if self.stop.is_set():
+            self._fail_pending(STOPPED)           # it is still "sending", so this marks it too
+            return False
+        if time.monotonic() >= it.get("exp", 0):
+            self._mark(it["id"], "failed", "too old to send: it waited more than 15 minutes for the radio")
+            return False
+        return True
 
     def _send_hx(self, cl):
         if time.time() - self.last_send < SEND_GAP:
@@ -968,6 +1041,8 @@ class Mesh:
                 return
             it = self.queue.popleft()
             chans = {ch["i"] for ch in self.channels.values()}
+        if not self._cleared(it):
+            return
         why = ""
         if it["to"] != BROADCAST:
             why = "direct messages can't go through a Hoptics MT radio's web link yet (channel messages only). Use Pi USB or My computer for DMs"
@@ -979,6 +1054,8 @@ class Mesh:
             text = re.sub(r"\s+", " ", it["text"]).strip()
             while len(text.encode("utf-8")) > MAX_TEXT_BYTES:
                 text = text[:-1]
+            if text and not self._cleared(it):         # again: the checks above can't take long, but be exact
+                return
             why = cl.send(it["ch"], text) if text else "nothing to send"
             if why == "busy":
                 with self.lock:
@@ -1131,6 +1208,8 @@ class Mesh:
                     return
                 it = self.queue.popleft()
                 hop = self.lora.get("hop") or 3
+            if not self._cleared(it):
+                continue
             pid = secrets.randbelow(0xFFFFFFFE) + 1
             self.link.write(to_radio_text(pid, it["to"], it["ch"], it["text"].encode("utf-8"), max(1, min(7, hop)), it.get("reply", 0)))
             self.last_send = time.time()
