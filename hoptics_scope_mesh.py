@@ -16,7 +16,8 @@ Safety:
     certificate afterwards is refused, so nothing on the network can pose as the radio and take the PIN). A damaged
     certificate record is never replaced on its own: the link waits for the next Save.
     A wrong PIN stops Scope trying again until you save a new one, so it never locks you out of your radio.
-  - Messages older than 15 minutes are never handed to a radio, also after waiting in the queue or a busy answer.
+  - Messages older than 15 minutes are never handed to a radio, also after waiting in the queue, a busy
+    answer, or signing in again.
   - A USB port is only opened if no other program has it open (so openHop's own radio
     can never be taken), and it is locked for exclusive use while Scope holds it.
 
@@ -543,6 +544,10 @@ class SerialLink:
             pass
 
 
+class NotCleared(Exception):
+    """The message expired or Scope is stopping, noticed just before the send went out: nothing was sent."""
+
+
 class HoldError(LinkError):
     """Don't try again until the settings are saved: a wrong PIN (more tries would lock the Pi out of the radio),
     a changed certificate, or not a Hoptics MT radio."""
@@ -648,7 +653,8 @@ class HopticsMtClient:
                     pass
         self.fp = fp
 
-    def _req(self, method, path, body=None, write=False):
+    def _req(self, method, path, body=None, write=False, cleared=None):
+        """One HTTPS request. cleared: a last yes/no asked once connected, right before anything is sent."""
         conn = http.client.HTTPSConnection(self.addr[0], self.addr[1], timeout=15, context=self.ctx)
         try:
             try:
@@ -670,7 +676,9 @@ class HopticsMtClient:
             data = body.encode("utf-8") if body is not None else b""
             if method == "POST":
                 conn.putheader("Content-Length", str(len(data)))
-            conn.endheaders(data if method == "POST" else None)
+            if cleared and not cleared():               # connecting can take many seconds
+                raise NotCleared
+            conn.endheaders(data if method == "POST" else None)   # the request leaves here, in one go
             r = conn.getresponse()
             out = r.read(HX_MAX_BODY + 1)
             if len(out) > HX_MAX_BODY:
@@ -740,12 +748,15 @@ class HopticsMtClient:
                 raise LinkError("this Hoptics MT version sends data Scope doesn't know (update Scope or the radio)")
             return j
 
-    def send(self, ch, text):
-        """'' when the radio took it; 'busy' to try again shortly; otherwise why it was refused."""
+    def send(self, ch, text, cleared=None):
+        """'' when the radio took it; 'busy' to try again shortly; otherwise why it was refused.
+        cleared() is asked before every try, also after signing in again; on False it raises NotCleared, unsent."""
         for attempt in (0, 1):
-            st, _, body = self._req("POST", "/hoptics/send", f"{ch}\n{text}", write=True)
+            st, _, body = self._req("POST", "/hoptics/send", f"{ch}\n{text}", write=True, cleared=cleared)
             if st == 401 and attempt == 0:
                 self.login()
+                if cleared and not cleared():           # signing in took time: don't even reconnect
+                    raise NotCleared
                 continue
             if st == 202:
                 return ""
@@ -1056,7 +1067,10 @@ class Mesh:
                 text = text[:-1]
             if text and not self._cleared(it):         # again: the checks above can't take long, but be exact
                 return
-            why = cl.send(it["ch"], text) if text else "nothing to send"
+            try:
+                why = cl.send(it["ch"], text, lambda: self._cleared(it)) if text else "nothing to send"
+            except NotCleared:                         # expired or stopping while connecting or signing in again
+                return                                 # _cleared has already marked it failed
             if why == "busy":
                 with self.lock:
                     self.queue.appendleft(it)          # the radio had a full queue: try again after the gap
