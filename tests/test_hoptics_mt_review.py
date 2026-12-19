@@ -1,7 +1,8 @@
 """Regression tests for the openHop catalogue review of 0.8.3 (PR #87). Simulated radio only, no network.
 
 1. Message expiry is rechecked right before each hand-over to a Hoptics MT radio: after waiting in the queue,
-   after a "busy" answer, and when Scope is stopping after a slow dashboard poll.
+   after a "busy" answer, after signing in again (HTTP 401) or a slow connection, and when Scope is stopping
+   after a slow dashboard poll.
 2. The radio's certificate record: first enrollment is allowed, but a damaged or unreadable existing record
    never lets a new certificate be trusted until the next explicit Save (a new trust token).
 Run: python3 tests/test_hoptics_mt_review.py
@@ -19,7 +20,7 @@ class SimRadio:
     def __init__(self, busy=0):
         self.busy, self.got = busy, []
 
-    def send(self, ch, text):
+    def send(self, ch, text, cleared=None):
         if self.busy:
             self.busy -= 1
             return "busy"
@@ -131,6 +132,75 @@ queue(mt, "a0000009")
 expire(mt)
 mt._send_queued()
 assert mt.link.wrote == [] and status(mt, "a0000009")[0] == "failed"
+
+
+# 1h. the real client: the radio ends the session (401), and the message expires or Scope stops while signing in again
+class Replies(m.HopticsMtClient):
+    """The real send() and login(), with scripted radio answers in place of the network."""
+    def __init__(self, during_login=None, replies=(401, 202)):
+        super().__init__("127.0.0.1", 443, "246810", tempfile.mkdtemp(), "abcd1234")
+        self.during_login, self.replies, self.posts, self.logins = during_login, list(replies), [], 0
+
+    def _req(self, method, path, body=None, write=False, cleared=None):
+        if path == "/hoptics/login":
+            self.logins += 1
+            if self.during_login:
+                self.during_login()
+            return 200, "hx=" + "0" * 32 + "; Path=/", b"{}"
+        self.posts.append(body)
+        return self.replies.pop(0), "", b"{}"
+
+
+clock = [1000.0]
+real_monotonic, m.time.monotonic = time.monotonic, lambda: clock[0]
+try:
+    # 898 s old at the first try, 901 s old once signed in again: the reviewer's case
+    mt, r = mesh(), Replies(lambda: clock.__setitem__(0, clock[0] + 3))
+    queue(mt, "a000000a")
+    mt.queue[0]["exp"] = clock[0] + 2
+    mt._send_hx(r)
+    assert r.logins == 1 and len(r.posts) == 1, ("retried after expiry", r.posts)
+    assert status(mt, "a000000a")[0] == "failed" and "too old" in status(mt, "a000000a")[1] and not mt.queue
+
+    # Save or restart while signing in again
+    mt = mesh()
+    r = Replies(mt.stop.set)
+    queue(mt, "a000000b")
+    mt._send_hx(r)
+    assert r.logins == 1 and len(r.posts) == 1, ("retried while stopping", r.posts)
+    assert status(mt, "a000000b") == ("failed", m.STOPPED)
+
+    # still in time after signing in again: goes out on the retry, once
+    mt, r = mesh(), Replies(lambda: clock.__setitem__(0, clock[0] + 1))
+    queue(mt, "a000000c")
+    mt.queue[0]["exp"] = clock[0] + 2
+    mt._send_hx(r)
+    assert r.logins == 1 and len(r.posts) == 2 and status(mt, "a000000c")[0] == "sent", r.posts
+
+    # 1i. the message expires while the connection itself is being made: nothing is sent on it
+    class SlowConn:
+        sent = []
+        sock = type("S", (), {"getpeercert": lambda self, binary_form: b"radio certificate"})()
+
+        def __init__(self, *a, **k): pass
+        def connect(self): clock[0] += 3
+        def putrequest(self, *a, **k): pass
+        def putheader(self, *a): pass
+        def endheaders(self, data=None): self.sent.append(data)
+        def close(self): pass
+
+    mt = mesh()
+    queue(mt, "a000000d")
+    mt.queue[0]["exp"] = clock[0] + 2
+    c = m.HopticsMtClient("127.0.0.1", 443, "246810", tempfile.mkdtemp(), "abcd1234")
+    orig, m.http.client.HTTPSConnection = m.http.client.HTTPSConnection, SlowConn
+    try:
+        mt._send_hx(c)
+    finally:
+        m.http.client.HTTPSConnection = orig
+    assert SlowConn.sent == [] and status(mt, "a000000d")[0] == "failed", SlowConn.sent
+finally:
+    m.time.monotonic = real_monotonic
 print("expiry and cancellation: ok")
 
 
