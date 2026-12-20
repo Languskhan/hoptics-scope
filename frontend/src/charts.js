@@ -123,7 +123,7 @@ export function radar(nodes, { size = 420, maxKm, sweep = true } = {}) {
   const C = size / 2, Rr = C - 18;
   const far = maxKm || Math.max(5, ...nodes.map((n) => n.km || 0));
   const scale = (km) => Math.sqrt(Math.min(1, km / far)) * Rr;   // sqrt spreads close nodes
-  const svg = h('svg', { viewBox: `0 0 ${size} ${size}`, class: 'radar', role: 'img', 'aria-label': 'Neighbour scope' });
+  const svg = h('svg', { viewBox: `0 0 ${size} ${size}`, class: 'radar', role: 'img', 'aria-label': 'Node scope' });
   const id = nid('rd');
   svg.append(h('defs', null,
     h('radialGradient', { id: `${id}bg` }, h('stop', { offset: 0, 'stop-color': '#0f2a35', 'stop-opacity': 0.9 }), h('stop', { offset: 1, 'stop-color': '#05080d', 'stop-opacity': 0.2 })),
@@ -253,10 +253,10 @@ export const nodeTone = (n) => (n.last && Date.now() / 1000 - n.last > 86400 ? '
 // Honeycomb: every neighbour as one hex, coloured by link quality. nodes [{name, snr, last, onClick}]
 export function honeycomb(nodes, { cols = 18 } = {}) {
   const wrap = h('div', { class: 'chart' });
-  if (!nodes.length) { wrap.append(h('div', { class: 'empty', text: 'No neighbours heard yet' })); return wrap; }
+  if (!nodes.length) { wrap.append(h('div', { class: 'empty', text: 'No nodes heard yet' })); return wrap; }
   const r = 20, w = Math.sqrt(3) * r, rows = Math.ceil(nodes.length / cols);
   const W = cols * w + w / 2 + 4, H = r * 2 + (rows - 1) * r * 1.5 + 4;
-  const svg = h('svg', { viewBox: `0 0 ${W.toFixed(0)} ${H.toFixed(0)}`, class: 'tchart honey', role: 'img', 'aria-label': 'Neighbours by link quality' });
+  const svg = h('svg', { viewBox: `0 0 ${W.toFixed(0)} ${H.toFixed(0)}`, class: 'tchart honey', role: 'img', 'aria-label': 'Nodes by link quality' });
   const tip = tipFor(wrap), word = { good: 'Good link', warn: 'Marginal', bad: 'Poor', mute: 'Stale or no signal' };
   nodes.forEach((n, i) => {
     const row = Math.floor(i / cols), c = i % cols, cx = w / 2 + c * w + (row % 2 ? w / 2 : 0) + 2, cy = r + row * r * 1.5 + 2;
