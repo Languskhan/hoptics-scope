@@ -126,6 +126,7 @@ button { cursor: pointer; }
 .btn.primary { border-color: transparent; color: #02131a; font-weight: 600; background: linear-gradient(135deg, var(--c1), var(--c2)); box-shadow: 0 10px 30px -12px rgba(95, 225, 255, .7); }
 .btn.primary:hover { filter: brightness(1.08); }
 .btn.ghost { background: none; } .btn.sm { padding: 5px 10px; font-size: 12px; }
+.btn.ghost.on { background: rgba(70, 200, 255, .14); border-color: var(--c1); color: var(--c1); }
 .btn[disabled] { opacity: .5; cursor: default; }
 .icon-btn { border: 0; background: rgba(150, 185, 230, .08); width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; color: var(--ink2); }
 .icon-btn.sm { width: 24px; height: 24px; display: inline-grid; vertical-align: middle; }
