@@ -1,0 +1,69 @@
+// Adverts: the right command bytes go out, one at a time, with a cooldown, and the real answer is shown.
+// Run: node tests/test_chat_advert.mjs   (after `npm ci` in frontend/)
+import assert from 'node:assert/strict';
+
+const sockets = [], sent = [];
+class FakeWS {
+  constructor(url) { this.url = url; this.readyState = 1; sockets.push(this); }
+  send(b) { sent.push([...b.slice(3)]); }
+  close() { this.readyState = 3; this.onclose?.({ code: 1000, reason: '' }); }
+}
+globalThis.WebSocket = FakeWS;
+globalThis.window = {}; globalThis.document = { visibilityState: 'visible' };
+globalThis.location = { protocol: 'http:', host: 'pi:8000', hostname: 'pi' };
+globalThis.localStorage = { getItem: (k) => (k === 'pymc_jwt_token' ? 'a.b.c' : null), setItem() {}, removeItem() {} };
+
+const { chat } = await import('../frontend/src/chat.js');
+const s = chat.s;
+
+const Conn = (await import('../frontend/node_modules/@liamcottle/meshcore.js/src/connection/connection.js')).default;
+Conn.prototype.getSelfInfo = async () => ({ name: 'Me' });
+Conn.prototype.getChannels = async () => [{ channelIdx: 0, name: 'Public' }];
+Conn.prototype.getContacts = async () => [];
+Conn.prototype.syncNextMessage = async () => null;
+Conn.prototype.deviceQuery = async () => ({});
+
+const realNow = Date.now; let skew = 0; Date.now = () => realNow() + skew;
+const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
+const reply = (ws, code) => ws.onmessage({ data: Uint8Array.from([0x3e, code === 0 ? 1 : 2, 0, code, ...(code ? [3] : [])]).buffer });
+async function link(name) {
+  chat.connect(name); const ws = sockets.at(-1); ws.onopen();
+  for (let i = 0; i < 50 && s.status !== 'online'; i++) await tick();
+  assert.equal(s.status, 'online'); sent.length = 0; return ws;
+}
+
+// 1. nothing without a link, and no unknown kinds
+assert.equal((await chat.advert('flood')).ok, false);
+let ws = await link('compA');
+assert.equal((await chat.advert('bogus')).ok, false); assert.equal(sent.length, 0);
+
+// 2. zero-hop is [7,0]; a double tap sends once; a message waits for the advert's answer
+let p = chat.advert('zero'); await tick();
+assert.deepEqual(sent, [[7, 0]]);
+assert.match((await chat.advert('zero')).text, /already/);
+const msg = chat.send('hi'); await tick();
+assert.equal(sent.length, 1, 'message held until the advert is answered');
+reply(ws, 0); assert.equal((await p).ok, true); await tick();
+assert.equal(sent.length, 2); assert.equal(sent[1][0], 3);
+assert.equal(s.convos.get('c:0').at(-1).stage, 'sending', "the advert's OK is not taken as the message's");
+skew += 11000;
+assert.match((await chat.advert('zero')).text, /message is still/);
+reply(ws, 0); assert.equal((await msg).stage, 'sent');
+
+// 3. flood is [7,1]; a refusal is reported and does not start the cooldown
+sent.length = 0;
+p = chat.advert('flood'); await tick(); assert.deepEqual(sent, [[7, 1]]);
+reply(ws, 1); let r = await p; assert.equal(r.ok, false); assert.match(r.text, /No TX/);
+p = chat.advert('flood'); await tick(); reply(ws, 0); assert.equal((await p).ok, true);
+r = await chat.advert('zero'); assert.equal(r.ok, false); assert.match(r.text, /again in (59|60) s/);
+assert.equal(sent.length, 2, 'cooldown sends nothing');
+
+// 4. link lost mid-advert: reported, and the next link is not blocked
+skew += 61000;
+p = chat.advert('flood'); await tick(); ws.close();
+r = await p; assert.equal(r.ok, false); assert.match(r.text, /closed/);
+skew += 61000; ws = await link('compB');
+p = chat.advert('zero'); await tick(); reply(ws, 0); assert.equal((await p).ok, true);
+
+console.log('chat advert tests passed');
+process.exit(0);

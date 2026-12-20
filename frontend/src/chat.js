@@ -9,6 +9,8 @@ const ALLOWED = new Set([1, 2, 3, 4, 5, 7, 10, 13, 22, 31, 36, 56]);
 const MAX_TEXT = 160;          // MeshCore practical text limit
 const MAX_MSGS = 300;          // per conversation, in memory only
 const MAX_FRAME = 4096;
+const ADVERT_WAIT = { zero: 10, flood: 60 };   // seconds before the next advert, so a busy finger can't spam the mesh
+const ADVERT_TIMEOUT = 30000;                  // openHop answers once it has transmitted, which can wait on a busy channel
 
 class WsFrameConnection extends Connection {
   constructor(url) {
@@ -179,6 +181,7 @@ export const chat = (() => {
     add(k, m);
     pending.push(m);
     try {
+      if (advertBusy && advertBusy.link === link) await advertBusy.done;   // both are answered with a plain OK: one at a time
       if (!link || link !== conn || s.name !== dest.companion) throw new Error(`Not sent: the link to companion ${dest.companion} changed. Connect it again to send.`);
       if (dest.kind === 'ch') {
         await link.sendChannelTextMessage(Number(dest.id), text);
@@ -218,9 +221,42 @@ export const chat = (() => {
       return await sendTo(dest, m.text, link);
     } finally { m.retrying = false; bus.emit('change'); }
   }
+  // ---------- adverts ----------
+  // Announces the linked companion: 'zero' reaches only radios that hear it directly, 'flood' is
+  // passed on by repeaters. Only ever called from a button, never on a timer.
+  let advertBusy = null, advertNext = 0;
+  async function advert(kind) {
+    const flood = kind === 'flood', link = conn;
+    if (!flood && kind !== 'zero') return { ok: false, text: 'Unknown advert type.' };
+    if (!link || s.status !== 'online') return { ok: false, text: 'Connect your companion first.' };
+    if (advertBusy?.link === link) return { ok: false, text: 'An advert is already going out.' };
+    const now = Date.now(), left = Math.ceil((advertNext - now) / 1000);
+    if (left > 0) return { ok: false, text: `Give the mesh a moment: you can advert again in ${left} s.` };
+    if (pending.some((m) => m.stage === 'sending' && now / 1000 - m.t < 30)) return { ok: false, text: 'A message is still being sent. Try again in a moment.' };
+    const hold = () => { advertNext = Date.now() + ADVERT_WAIT[kind] * 1000; };
+    let finish, timer, off;
+    const mine = advertBusy = { link, done: new Promise((res) => { finish = res; }) };
+    try {
+      const lost = new Promise((_, rej) => {
+        timer = setTimeout(() => rej(new Error('timeout')), ADVERT_TIMEOUT);
+        off = () => rej(new Error('closed')); link.on('disconnected', off);
+      });
+      await Promise.race([flood ? link.sendFloodAdvert() : link.sendZeroHopAdvert(), lost]);
+      hold();
+      return { ok: true, text: flood ? 'Flood advert sent. Repeaters will pass it on.' : 'Zero-hop advert sent to radios in direct range.' };
+    } catch (e) {
+      if (e?.message === 'timeout') { hold(); return { ok: false, text: 'openHop did not answer. The advert may still go out, so wait a minute before trying again.' }; }
+      if (e?.message === 'closed') { hold(); return { ok: false, text: 'The companion link closed before openHop confirmed the advert.' }; }
+      return { ok: false, text: e?.message || 'openHop did not send it. Check that the repeater is not set to No TX, then try again.' };
+    } finally {
+      clearTimeout(timer); link.off('disconnected', off);
+      if (advertBusy === mine) advertBusy = null;
+      finish();
+    }
+  }
   function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
 
-  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, open, key };
+  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key };
 })();
 
 // Plain-language explanation for a sent message.
@@ -359,6 +395,7 @@ export function chatView(root, { drawer, compact = false }) {
     const thread = h('div', { class: 'thread' });
     const pane = h('section', { class: 'conv-pane glass' },
       h('header', { class: 'conv-top' }, head,
+        h('button', { class: 'btn ghost sm', type: 'button', title: 'Announce your companion to the mesh', onclick: advertPanel }, icon('network', 14), 'Advert'),
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
       thread,
       h('footer', { class: 'composer' }, menu, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
@@ -442,6 +479,27 @@ export function chatView(root, { drawer, compact = false }) {
       v.on && v.feedOn && !v.ok && m.hash ? h('p', { class: 'fine', text: `Not verified yet. Observer reports can take a few seconds to arrive; Scope keeps checking for 15 minutes. Your own boards don't count.` }) : null,
       m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,
       (m.stage === 'unconfirmed' || m.stage === 'failed') ? retryRow(m) : null));
+  }
+  function advertPanel() {
+    const note = h('p', { class: 'advert-note', role: 'status' });
+    const buttons = [];
+    const option = (kind, label, text) => {
+      const b = h('button', { class: 'btn', type: 'button', onclick: async () => {
+        buttons.forEach((x) => { x.disabled = true; });
+        note.className = 'advert-note'; note.textContent = 'Sending…';
+        const r = await chat.advert(kind);
+        note.className = `advert-note t-${r.ok ? 'good' : 'warn'}`; note.textContent = r.text;
+        buttons.forEach((x) => { x.disabled = false; });
+      } }, icon(kind === 'flood' ? 'network' : 'send', 16), label);
+      buttons.push(b);
+      return h('div', { class: 'advert-opt' }, b, h('p', { class: 'muted', text }));
+    };
+    drawer('Send an advert', h('div', null,
+      h('p', { text: `An advert announces ${chat.s.self?.name || chat.s.name || 'your companion'} so other people can add it as a contact.` }),
+      option('zero', 'Zero-hop', 'Only radios that hear you directly. Uses the least airtime.'),
+      option('flood', 'Flood', 'Repeaters pass it on across the mesh. Use it sparingly: every repeater that carries it spends airtime.'),
+      note,
+      h('p', { class: 'fine', text: 'This adverts your companion, not your repeater. For the repeater, use Send Advert in the openHop dashboard. Your location goes out only if the companion is set to share it.' })));
   }
   // Retry buttons: disabled while a retry runs; the result (or why it was refused) is shown under them.
   function retryRow(m) {

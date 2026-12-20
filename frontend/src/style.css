@@ -425,7 +425,9 @@ button.mini-row:hover { background: rgba(150, 185, 230, .06); }
 .chatcol .gate { margin: 0; max-width: none; height: calc(100vh - 220px); min-height: 420px; justify-content: center; }
 .chat-duo .chat-grid.compact { height: calc(100vh - 220px); min-height: 420px; }
 .view.v-chat .chat-grid:not(.compact) { height: calc(100vh - 220px); }
-.conv-select { min-width: 0; flex: 1; max-width: 60%; }
+.chat-grid.compact .conv-top { flex-wrap: wrap; } .conv-select { min-width: 0; flex: 1 1 180px; max-width: 60%; }
+.advert-opt { margin: 16px 0; } .advert-opt .btn { width: 100%; } .advert-opt p { margin: 8px 2px 0; }
+.advert-note { min-height: 1.5em; margin: 14px 0; }
 .conv-av.mt { color: var(--c3); background: rgba(155, 140, 255, .1); border-color: rgba(155, 140, 255, .3); }
 .msg.mine.mt .msg-b { background: linear-gradient(135deg, rgba(155, 140, 255, .26), rgba(95, 225, 255, .12)); border-color: rgba(155, 140, 255, .35); }
 .gate-ic.mt { color: var(--c3); background: rgba(155, 140, 255, .1); border-color: rgba(155, 140, 255, .3); box-shadow: 0 0 40px -10px var(--c3); }
@@ -481,7 +483,7 @@ html.compact .card, html.compact .w-card { padding: 14px 16px; } html.compact .t
   .chatcol .gate { height: auto; min-height: 0; }
   .w-chat .chat-grid.compact { height: 420px; }
   .mini-map .dmap { height: 300px; }
-  .conv-select { max-width: none; }
+  .conv-top { flex-wrap: wrap; } .conv-select { max-width: none; }
 }
 .howto { margin: 4px 0 12px; padding-left: 22px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; text-align: left; }
 .howto code { font-family: var(--m); font-size: 12px; padding: 1px 6px; border-radius: 6px; background: rgba(150, 185, 230, .10); border: 1px solid var(--line); word-break: break-all; }
