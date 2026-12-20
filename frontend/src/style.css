@@ -264,7 +264,14 @@ button { cursor: pointer; }
 .det { display: inline-flex; gap: 6px; align-items: center; border: 1px solid currentColor; background: rgba(0, 0, 0, .2); border-radius: 99px; padding: 2px 9px; font-size: 11.5px; }
 .det:hover { background: rgba(150, 185, 230, .1); }
 .verified { display: inline-flex; gap: 4px; align-items: center; color: var(--good); font-weight: 600; font-size: 11.5px; }
-.composer { display: flex; gap: 10px; align-items: flex-end; padding: 12px 14px; border-top: 1px solid var(--line); }
+.composer { position: relative; display: flex; gap: 10px; align-items: flex-end; padding: 12px 14px; border-top: 1px solid var(--line); }
+.mention { position: absolute; z-index: 6; left: 14px; right: 14px; bottom: calc(100% + 6px); max-width: 420px; overflow-y: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--line2); border-radius: 14px; background: #0b121c; box-shadow: 0 14px 40px rgba(0, 0, 0, .55); }
+.mention[hidden] { display: none; }
+.mention-i { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; padding: 6px 12px; border-radius: 10px; cursor: pointer; }
+.mention-i b { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mention-i small { color: var(--ink3); white-space: nowrap; }
+.mention-i:hover { background: rgba(150, 185, 230, .08); }
+.mention-i.on { background: rgba(95, 225, 255, .14); }
 .composer-in { flex: 1; resize: none; max-height: 120px; background: rgba(4, 8, 14, .6); border: 1px solid var(--line2); border-radius: 14px; padding: 11px 14px; outline: none; }
 .composer-in:focus { border-color: rgba(95, 225, 255, .5); box-shadow: 0 0 0 4px rgba(95, 225, 255, .1); }
 .composer-n { font-size: 11px; color: var(--ink3); font-family: var(--m); padding-bottom: 12px; }

@@ -256,6 +256,28 @@ export function verifyInfo(m) {
   return { on: prefs.get('verify') !== false, feedOn, need, n, where, ok: prefs.get('verify') !== false && feedOn && n >= need };
 }
 
+// ---------- @ mentions ----------
+// A name as it goes inside @[Name]: no brackets or control characters, 32 characters at most.
+export const mentionName = (n) => String(n ?? '').replace(/[\[\]\p{Cc}]/gu, '').trim().slice(0, 32).trim();
+// The mention being typed at the caret: { at, q }, or null. "@" must start a word, and a space
+// straight after it ("meet @ 5") means it isn't a mention.
+export function mentionQuery(text, caret) {
+  const m = /(?:^|\s)@(\[?)([^\s\[\]@][^\[\]@\n]{0,31})?$/u.exec(text.slice(0, caret));
+  return m ? { at: caret - 1 - m[1].length - (m[2] || '').length, q: (m[2] || '').toLowerCase() } : null;
+}
+// Who can be mentioned: people heard in this conversation (newest first), then contacts that are
+// chat nodes (type 1), never repeaters, rooms or sensors. Names that start with the query, or have
+// a word that does, come first.
+export function mentionList(s, q, max = 30) {
+  const seen = new Set([mentionName(s.self?.name)]), all = [];
+  const put = (n, sub) => { const name = mentionName(n); if (name && !seen.has(name)) { seen.add(name); all.push({ name, sub }); } };
+  const msgs = s.convos.get(s.active) || [];
+  for (let i = msgs.length - 1; i >= 0; i--) if (!msgs[i].mine && msgs[i].from !== 'Unknown') put(msgs[i].from, 'in this chat');
+  for (const c of s.contacts) if (c.type === 1) put(c.name, 'contact');
+  const rank = (n) => { const l = n.toLowerCase(); return l.startsWith(q) ? 0 : l.split(/[^\p{L}\p{N}]+/u).some((w) => w && w.startsWith(q)) ? 1 : l.includes(q) ? 2 : 3; };
+  return all.map((x) => ({ ...x, r: q ? rank(x.name) : 0 })).filter((x) => x.r < 3).sort((a, b) => a.r - b.r).slice(0, max);
+}
+
 // ---------- view ----------
 export function chatView(root, { drawer, compact = false }) {
   let unsub = chat.on('change', () => schedule());
@@ -263,12 +285,57 @@ export function chatView(root, { drawer, compact = false }) {
   chat.loadCompanions();
   const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
-  input.addEventListener('input', () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; });
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); } });
-  function doSend() { const v = input.value; input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
+  const count = () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; };
+  // @ picker: opens above the box while a mention is being typed
+  const menuId = `mention-${compact ? 'c' : 'f'}`;
+  const menu = h('div', { class: 'mention', id: menuId, role: 'listbox', 'aria-label': 'People to mention', hidden: true });
+  let found = [], sel = 0, menuFor = null;
+  input.setAttribute('aria-autocomplete', 'list'); input.setAttribute('aria-controls', menuId);
+  function closeMenu() { if (menu.hidden) return; menu.hidden = true; found = []; input.removeAttribute('aria-activedescendant'); }
+  function mark(i) {
+    sel = i;
+    [...menu.children].forEach((el, n) => { el.classList.toggle('on', n === i); el.setAttribute('aria-selected', String(n === i)); });
+    menu.children[i].scrollIntoView({ block: 'nearest' });
+    input.setAttribute('aria-activedescendant', `${menuId}-${i}`);
+  }
+  function suggest() {
+    const q = input.selectionStart === input.selectionEnd ? mentionQuery(input.value, input.selectionStart) : null;
+    const list = q ? mentionList(chat.s, q.q) : [];
+    if (!list.length) return closeMenu();
+    found = list; menuFor = chat.s.active;
+    clear(menu).append(...found.map((x, i) => h('div', { class: 'mention-i', role: 'option', id: `${menuId}-${i}`, onclick: () => pick(i) }, h('b', { text: x.name }), h('small', { text: x.sub }))));
+    menu.hidden = false;
+    menu.style.maxHeight = `${Math.max(90, Math.min(260, (menu.parentElement?.offsetTop || 270) - 10))}px`;
+    mark(0);
+  }
+  function pick(i) {
+    const q = mentionQuery(input.value, input.selectionStart), x = found[i];
+    closeMenu();
+    if (!q || !x) return;
+    const tag = `@[${x.name}] `, rest = input.value.slice(input.selectionStart).replace(/^ /, '');
+    const next = input.value.slice(0, q.at) + tag + rest;
+    if (next.length > MAX_TEXT) { counter.textContent = 'No room'; return; }   // never cut a message to fit a name
+    input.value = next; count();
+    input.focus(); input.setSelectionRange(q.at + tag.length, q.at + tag.length);
+  }
+  menu.addEventListener('pointerdown', (e) => e.preventDefault());   // keep typing focus in the box
+  input.addEventListener('input', () => { count(); suggest(); });
+  input.addEventListener('click', suggest);
+  input.addEventListener('blur', closeMenu);
+  input.addEventListener('keydown', (e) => {
+    if (menu.hidden || e.isComposing) return;
+    if (menuFor !== chat.s.active) return closeMenu();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') mark((sel + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
+    else if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) pick(sel);
+    else if (e.key === 'Escape') closeMenu();
+    else { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) closeMenu(); return; }
+    e.preventDefault(); e.stopImmediatePropagation();
+  });
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); doSend(); } });
+  function doSend() { const v = input.value; closeMenu(); input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
   // MeshCore has no reply field, so a reply starts with @[Name], the mention the MeshCore app uses
   function reply(m) {
-    const tag = `@[${String(m.from).replace(/[\[\]]/g, '').slice(0, 32)}] `;
+    const tag = `@[${mentionName(m.from)}] `;
     input.value = (tag + input.value.replace(/^@\[[^\]]*\]\s*/, '')).slice(0, MAX_TEXT);
     counter.textContent = `${input.value.length}/${MAX_TEXT}`;
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
@@ -294,7 +361,7 @@ export function chatView(root, { drawer, compact = false }) {
       h('header', { class: 'conv-top' }, head,
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
       thread,
-      h('footer', { class: 'composer' }, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
+      h('footer', { class: 'composer' }, menu, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
     clear(root).append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, h('aside', { class: 'conv-list glass' }, search, items), pane));
     return { items, head, thread };
   }
