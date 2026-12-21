@@ -1,4 +1,6 @@
 // Adverts: the right command bytes go out, one at a time, with a cooldown, and the real answer is shown.
+// The cooldown is plugin-wide: it lives in Scope's openHop settings, so a refreshed page, a second tab
+// or a new session sees it too (review of 0.8.7, point 1).
 // Run: node tests/test_chat_advert.mjs   (after `npm ci` in frontend/)
 import assert from 'node:assert/strict';
 
@@ -13,6 +15,25 @@ globalThis.window = {}; globalThis.document = { visibilityState: 'visible' };
 globalThis.location = { protocol: 'http:', host: 'pi:8000', hostname: 'pi' };
 globalThis.localStorage = { getItem: (k) => (k === 'pymc_jwt_token' ? 'a.b.c' : null), setItem() {}, removeItem() {} };
 
+// openHop's plugin settings endpoint, kept on the "repeater": shared by every page below
+const store = { config: { lat: 1 } };
+let offline = false;
+const json = (o) => ({ status: 200, ok: true, headers: { get: () => 'application/json' }, json: async () => o });
+globalThis.fetch = async (path, opts = {}) => {
+  if (offline) throw new Error('Failed to fetch');
+  assert.match(path, /^\/api\/plugins\/settings/);
+  if (opts.method === 'POST') {
+    const b = JSON.parse(opts.body);
+    assert.equal(b.restart, false, 'an advert never restarts the service');
+    store.config = structuredClone(b.config);
+    return json({ success: true, data: {} });
+  }
+  return json({ success: true, data: { config: structuredClone(store.config) } });
+};
+// Web Locks, as a browser has them: one holder at a time per name
+const held = new Map();
+globalThis.navigator.locks = { request: (name, fn) => { const run = (held.get(name) || Promise.resolve()).then(() => fn()); held.set(name, run.catch(() => {})); return run; } };
+
 const { chat } = await import('../frontend/src/chat.js');
 const s = chat.s;
 
@@ -26,11 +47,14 @@ Conn.prototype.deviceQuery = async () => ({});
 const realNow = Date.now; let skew = 0; Date.now = () => realNow() + skew;
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 const reply = (ws, code) => ws.onmessage({ data: Uint8Array.from([0x3e, code === 0 ? 1 : 2, 0, code, ...(code ? [3] : [])]).buffer });
-async function link(name) {
-  chat.connect(name); const ws = sockets.at(-1); ws.onopen();
-  for (let i = 0; i < 50 && s.status !== 'online'; i++) await tick();
-  assert.equal(s.status, 'online'); sent.length = 0; return ws;
+async function link(name, c = chat) {
+  c.connect(name); const ws = sockets.at(-1); ws.onopen();
+  for (let i = 0; i < 50 && c.s.status !== 'online'; i++) await tick();
+  assert.equal(c.s.status, 'online'); sent.length = 0; return ws;
 }
+// A page loaded afresh (refresh, another tab, a new session): its own copy of the chat module
+let pages = 0;
+const freshPage = async () => (await import(`../frontend/src/chat.js?page=${++pages}`)).chat;
 
 // 1. nothing without a link, and no unknown kinds
 assert.equal((await chat.advert('flood')).ok, false);
@@ -57,9 +81,66 @@ reply(ws, 1); let r = await p; assert.equal(r.ok, false); assert.match(r.text, /
 p = chat.advert('flood'); await tick(); reply(ws, 0); assert.equal((await p).ok, true);
 r = await chat.advert('zero'); assert.equal(r.ok, false); assert.match(r.text, /again in (59|60) s/);
 assert.equal(sent.length, 2, 'cooldown sends nothing');
+await tick();
+assert.equal(store.config.advert_claim?.kind, 'flood', 'the cooldown is saved in the plugin settings');
+assert.equal(store.config.lat, 1, 'other settings are kept');
 
-// 4. link lost mid-advert: reported, and the next link is not blocked
+// 4. the cooldown survives a refresh, a second tab and a new session, on any companion
+for (const comp of ['compA', 'compB']) {
+  const page = await freshPage();
+  await link(comp, page);
+  r = await page.advert('flood'); assert.equal(r.ok, false, `refreshed page on ${comp} is held`); assert.match(r.text, /again in \d+ s/);
+  r = await page.advert('zero'); assert.equal(r.ok, false, 'zero-hop is held too');
+  assert.equal(sent.length, 0, 'nothing reaches the companion during the cooldown');
+  page.disconnect();
+}
+// The reviewer's case: two Flood adverts 3.6 s apart across a refresh. Now the second is refused.
+skew += 61000; ws = await link('compA');
+p = chat.advert('flood'); await tick(); reply(ws, 0); assert.equal((await p).ok, true); await tick();
+skew += 3626;
+let page = await freshPage(); await link('compA', page);
+r = await page.advert('flood'); assert.equal(r.ok, false); assert.match(r.text, /again in (56|57) s/);
+assert.equal(sent.length, 0);
+// two tabs pressing at once: one advert goes out
 skew += 61000;
+const tabA = await freshPage(), tabB = await freshPage();
+const wsA = await link('compA', tabA); const wsB = await link('compB', tabB);
+const both = [tabA.advert('flood'), tabB.advert('flood')];
+await tick(50);
+assert.equal(sent.length, 1, 'only one tab got the slot');
+reply(wsA, 0); reply(wsB, 0);
+const res = await Promise.all(both);
+assert.equal(res.filter((x) => x.ok).length, 1);
+assert.match(res.find((x) => !x.ok).text, /again in \d+ s/);
+tabA.disconnect(); tabB.disconnect();
+// the same on a plain-http dashboard, where browsers offer no Web Locks: localStorage holds the other tab
+const locks = globalThis.navigator.locks; delete globalThis.navigator.locks;
+const local = new Map([['pymc_jwt_token', 'a.b.c']]);
+globalThis.localStorage = { getItem: (k) => (local.has(k) ? local.get(k) : null), setItem: (k, v) => local.set(k, String(v)), removeItem: (k) => local.delete(k) };
+skew += 61000;
+const tabC = await freshPage(), tabD = await freshPage();
+const wsC = await link('compA', tabC); const wsD = await link('compB', tabD);
+const pair = [tabC.advert('flood'), tabD.advert('flood')];
+await tick(50);
+assert.equal(sent.length, 1, 'only one http tab got the slot');
+reply(wsC, 0); reply(wsD, 0);
+const res2 = await Promise.all(pair);
+assert.equal(res2.filter((x) => x.ok).length, 1);
+assert.match(res2.find((x) => !x.ok).text, /again in \d+ s/);
+tabC.disconnect(); tabD.disconnect();
+globalThis.navigator.locks = locks;
+
+// 5. if the shared cooldown can't be checked, nothing is sent
+skew += 61000; page = await freshPage(); ws = await link('compA', page);
+offline = true;
+r = await page.advert('zero'); assert.equal(r.ok, false); assert.match(r.text, /couldn't check/);
+assert.equal(sent.length, 0, 'fails closed');
+offline = false;
+p = page.advert('zero'); await tick(); reply(ws, 0); assert.equal((await p).ok, true);
+page.disconnect();
+
+// 6. link lost mid-advert: reported, and the next link is not blocked
+skew += 61000; ws = await link('compA');
 p = chat.advert('flood'); await tick(); ws.close();
 r = await p; assert.equal(r.ok, false); assert.match(r.text, /closed/);
 skew += 61000; ws = await link('compB');

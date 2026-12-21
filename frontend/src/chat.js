@@ -1,7 +1,7 @@
 // Hoptics Scope — companion chat over openHop's /ws/companion_frame, with Message Detective.
 import Connection from '../node_modules/@liamcottle/meshcore.js/src/connection/connection.js';
 import Constants from '../node_modules/@liamcottle/meshcore.js/src/constants.js';
-import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, service } from './core.js';
+import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, service, saveConfig, randomId, PLUGIN_ID } from './core.js';
 
 // Only these companion commands may leave the page. Key export/import, reboot,
 // radio/tx changes, CLI and raw data are refused here, whatever code asks.
@@ -193,7 +193,8 @@ export const chat = (() => {
         m.stage = 'sent'; m.ack = r.expectedAckCrc; m.flood = r.result === 1;
         m.timer = setTimeout(() => { if (m.stage !== 'delivered') { m.stage = 'unconfirmed'; bus.emit('change'); } }, Math.min(60000, (r.estTimeout || 15000) + 5000));
       }
-    } catch (e) { m.stage = 'failed'; m.err = e.message || 'Send failed'; }
+    // meshcore.js rejects a refused command with no error object at all, so never assume one
+    } catch (e) { m.stage = 'failed'; m.err = (e && e.message) || 'The companion refused it'; }
     bus.emit('change');
     return m;
   }
@@ -224,32 +225,99 @@ export const chat = (() => {
   // ---------- adverts ----------
   // Announces the linked companion: 'zero' reaches only radios that hear it directly, 'flood' is
   // passed on by repeaters. Only ever called from a button, never on a timer.
+  //
+  // The cooldown belongs to the plugin as a whole, not to one page: the next time an advert is
+  // allowed is kept in Scope's openHop settings (advert_claim), which every tab, browser and session
+  // reads, and which survives a refresh or a reboot. A page claims the slot before anything goes out,
+  // under a Web Lock so tabs in one browser take turns, then reads the claim back so a page in
+  // another browser that claimed at the same moment wins cleanly. If the shared record can't be read
+  // or written, no advert is sent. Web Locks only exist on https pages and the openHop dashboard is
+  // usually plain http, so tabs in one browser also reserve the slot in localStorage, synchronously,
+  // before any of that starts.
   let advertBusy = null, advertNext = 0;
+  const LOCAL_NEXT = 'hoptics.scope.advertNext';
+  const localNext = () => { try { return Number(localStorage.getItem(LOCAL_NEXT)) || 0; } catch { return 0; } };
+  const setLocal = (v) => { try { localStorage.setItem(LOCAL_NEXT, String(v)); } catch { /* storage may be blocked */ } };
+  const setNext = (v) => { advertNext = v; setLocal(v); };
+  const ADVERT_LOCK = 'hoptics.scope.advert';
+  const withLock = (fn) => (globalThis.navigator?.locks?.request ? globalThis.navigator.locks.request(ADVERT_LOCK, fn) : fn());
+  const claimOf = (cfg) => { const c = cfg?.advert_claim; return c && typeof c === 'object' && Number.isFinite(c.next) ? c : null; };
+  const readClaim = async () => claimOf((await api(`/api/plugins/settings?id=${PLUGIN_ID}`))?.config);
+  // whole seconds left; a clock running fast in another browser can't hold adverts off past the longest wait
+  const secsLeft = (next, now = Date.now()) => Math.min(Math.ceil((next - now) / 1000), ADVERT_WAIT.flood);
+  const NO_RECORD = "Scope couldn't check the shared advert cooldown with openHop, so nothing was sent. Try again in a moment.";
+
+  function claim(kind, floor) {
+    return withLock(async () => {
+      await settling;
+      let prev;
+      try { prev = await readClaim(); } catch { return { text: NO_RECORD }; }
+      const left = secsLeft(Math.max(floor, prev?.next || 0));
+      if (left > 0) return { next: prev?.next, text: `Give the mesh a moment: you can advert again in ${left} s.` };
+      const mine = { id: randomId(), kind, next: Date.now() + ADVERT_WAIT[kind] * 1000 };
+      try {
+        await saveConfig({ advert_claim: mine }, { restart: false });
+        const back = await readClaim();
+        if (back?.id !== mine.id) {
+          return { next: back?.next, text: `Another Scope page just sent an advert. You can advert again in ${Math.max(1, secsLeft(back?.next || 0))} s.` };
+        }
+      } catch { return { text: NO_RECORD }; }
+      setNext(mine.next);
+      return { mine, prev };
+    });
+  }
+  // Rewrites the claim only if it is still this page's, so a newer claim is never overwritten.
+  // The next claim waits for it, so it never reads the record half-way through a change.
+  let settling = Promise.resolve();
+  const reclaim = (c, next) => (settling = saveConfig((cur) => (claimOf(cur)?.id === c.mine.id ? { advert_claim: next } : {}), { restart: false }).catch(() => {}));
+
   async function advert(kind) {
     const flood = kind === 'flood', link = conn;
     if (!flood && kind !== 'zero') return { ok: false, text: 'Unknown advert type.' };
     if (!link || s.status !== 'online') return { ok: false, text: 'Connect your companion first.' };
     if (advertBusy?.link === link) return { ok: false, text: 'An advert is already going out.' };
-    const now = Date.now(), left = Math.ceil((advertNext - now) / 1000);
+    const was = localNext(), left = secsLeft(Math.max(advertNext, was));
     if (left > 0) return { ok: false, text: `Give the mesh a moment: you can advert again in ${left} s.` };
-    if (pending.some((m) => m.stage === 'sending' && now / 1000 - m.t < 30)) return { ok: false, text: 'A message is still being sent. Try again in a moment.' };
-    const hold = () => { advertNext = Date.now() + ADVERT_WAIT[kind] * 1000; };
+    if (pending.some((m) => m.stage === 'sending' && Date.now() / 1000 - m.t < 30)) return { ok: false, text: 'A message is still being sent. Try again in a moment.' };
+    setLocal(Date.now() + ADVERT_WAIT[kind] * 1000);   // other tabs in this browser are held from here on
     let finish, timer, off;
     const mine = advertBusy = { link, done: new Promise((res) => { finish = res; }) };
+    // the wait counts from when openHop answers (or gives up), since that is when it went out
+    const hold = (c) => { setNext(Date.now() + ADVERT_WAIT[kind] * 1000); reclaim(c, { ...c.mine, next: advertNext }); };
     try {
-      const lost = new Promise((_, rej) => {
-        timer = setTimeout(() => rej(new Error('timeout')), ADVERT_TIMEOUT);
-        off = () => rej(new Error('closed')); link.on('disconnected', off);
-      });
-      await Promise.race([flood ? link.sendFloodAdvert() : link.sendZeroHopAdvert(), lost]);
-      hold();
-      return { ok: true, text: flood ? 'Flood advert sent. Repeaters will pass it on.' : 'Zero-hop advert sent to radios in direct range.' };
-    } catch (e) {
-      if (e?.message === 'timeout') { hold(); return { ok: false, text: 'openHop did not answer. The advert may still go out, so wait a minute before trying again.' }; }
-      if (e?.message === 'closed') { hold(); return { ok: false, text: 'The companion link closed before openHop confirmed the advert.' }; }
-      return { ok: false, text: e?.message || 'openHop did not send it. Check that the repeater is not set to No TX, then try again.' };
+      const c = await claim(kind, Math.max(advertNext, was));
+      if (!c.mine) {
+        if (Number.isFinite(c.next) && c.next > Date.now()) setNext(Math.min(c.next, Date.now() + ADVERT_WAIT.flood * 1000)); else setLocal(was);
+        return { ok: false, text: c.text };
+      }
+      if (link !== conn || s.status !== 'online') { setNext(0); reclaim(c, c.prev); return { ok: false, text: 'The companion link changed before the advert went out. Nothing was sent.' }; }
+      try {
+        const lost = new Promise((_, rej) => {
+          timer = setTimeout(() => rej(new Error('timeout')), ADVERT_TIMEOUT);
+          off = () => rej(new Error('closed')); link.on('disconnected', off);
+        });
+        await Promise.race([flood ? link.sendFloodAdvert() : link.sendZeroHopAdvert(), lost]);
+        hold(c);
+        return { ok: true, text: flood ? 'Flood advert sent. Repeaters will pass it on.' : 'Zero-hop advert sent to radios in direct range.' };
+      } catch (e) {
+        if (e?.message === 'timeout') {
+          hold(c);
+          // openHop may still answer this advert later, and meshcore.js would hand that answer to
+          // whatever command is waiting then. The link can't be trusted, so close it now (before
+          // anything queued behind the advert is let through) and have the user connect again.
+          if (conn === link) {
+            conn = null; link.close();
+            set('error', 'openHop did not confirm the advert within 30 seconds, so Scope closed the companion link to keep a late reply from being mixed up with your next message. The advert may still go out. Connect again to carry on.');
+          }
+          return { ok: false, text: 'openHop did not answer in time. The advert may still go out, so Scope closed the link. Connect again, and wait a minute before another advert.' };
+        }
+        if (e?.message === 'closed') { hold(c); return { ok: false, text: 'The companion link closed before openHop confirmed the advert.' }; }
+        // refused: nothing went out, so the cooldown is handed back
+        setNext(0); reclaim(c, c.prev);
+        return { ok: false, text: e?.message || 'openHop did not send it. Check that the repeater is not set to No TX, then try again.' };
+      }
     } finally {
-      clearTimeout(timer); link.off('disconnected', off);
+      clearTimeout(timer); if (off) link.off('disconnected', off);
       if (advertBusy === mine) advertBusy = null;
       finish();
     }
