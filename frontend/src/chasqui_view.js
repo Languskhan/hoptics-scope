@@ -68,9 +68,9 @@ export function chasquiView(root, { drawer, closeDrawer, toast, go, home, radio 
     ui = {};
     ui.title = h('div', { class: 'chq-title' });
     ui.pills = h('div', { class: 'row gap wrap' });
-    ui.status = h('div', { class: 'chq-st', role: 'group', 'aria-label': 'Your status' });
+    ui.status = h('div', { class: 'chq-st off', role: 'group', 'aria-label': 'Your status' });
     ui.help = h('div', { class: 'chq-alarm', role: 'alert', hidden: true });
-    ui.rollLine = h('span', { class: 'muted' });
+    ui.rollLine = h('span', { class: 'muted chq-roll' });
     ui.runners = h('div', { class: 'chq-runners' });
     ui.marks = h('div', { class: 'chq-marks' });
     ui.traffic = h('div', { class: 'chq-log', role: 'log', 'aria-live': 'polite' });
@@ -129,7 +129,7 @@ export function chasquiView(root, { drawer, closeDrawer, toast, go, home, radio 
     ui.pills = swap(ui.pills, h('div', { class: 'row gap wrap' }, pills));
     // my status buttons (the team's names), NEED HELP
     const sts = [ST.OK, ST.MOVE, ST.RALLY, ST.OUT, ST.S1, ST.S2, ST.S3].filter((x) => F.stOffered(s.labels, x));
-    ui.status = swap(ui.status, h('div', { class: 'chq-st', role: 'group', 'aria-label': 'Your status' },
+    ui.status = swap(ui.status, h('div', { class: `chq-st${linked && s.chan >= 0 ? '' : ' off'}`, role: 'group', 'aria-label': 'Your status', title: linked && s.chan >= 0 ? null : 'Connect the companion to send' },
       sts.map((x) => h('button', { class: `btn sm st t-${TONE[x]}${s.mySt === x ? ' on' : ''}`, type: 'button', 'aria-pressed': String(s.mySt === x), onclick: async () => { if (linkGate()) say(await chq.setStatus(x), `Status ${F.stName(s.labels, x)} sent`); }, text: F.stName(s.labels, x) })),
       h('button', { class: `btn sm help${s.mySt === ST.HELP ? ' on' : ''}`, type: 'button', onclick: helpDrawer }, icon('alerts', 14), 'NEED HELP')));
     // the alarm: the newest runner calling for help
@@ -138,12 +138,13 @@ export function chasquiView(root, { drawer, closeDrawer, toast, go, home, radio 
       const r = helping[0], d = chq.distTo(r);
       ui.help.hidden = false;
       ui.help = swap(ui.help, h('div', { class: 'chq-alarm', role: 'alert' },
-        icon('alerts', 22), h('div', { class: 'chq-alarm-t' }, h('b', null, 'NEED HELP: ', r.name), h('span', { text: [r.note, ago(r.tSeen), d ? `${dist(d.km)} ${compass(d.deg)}` : 'no position'].filter(Boolean).join(' · ') })),
+        icon('alerts', 22), h('div', { class: 'chq-alarm-t' }, h('b', null, 'NEED HELP: ', r.name, helping.length > 1 ? ` and ${helping.length - 1} more` : ''),
+          h('span', { text: [r.note, ago(r.tSeen), d ? `${dist(d.km)} ${compass(d.deg)}` : 'no position'].filter(Boolean).join(' · ') })),
         r.hasPos ? h('button', { class: 'btn sm', type: 'button', onclick: () => map?.centerOn(r.lat, r.lon), text: 'Show on map' }) : null,
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chq.ackHelp(), text: 'Acknowledge' })));
     } else ui.help.hidden = true;
     // runners
-    const answered = rs.filter((r) => !r.me && s.rollSeq && r.ansSeq === s.rollSeq).length, others = rs.filter((r) => !r.me).length;
+    const field = rs.filter((r) => !r.me && !r.post), answered = field.filter((r) => s.rollSeq && r.ansSeq === s.rollSeq).length, others = field.length;
     ui.rollLine.textContent = s.rollSeq ? `Roll call #${s.rollSeq} · ${answered} of ${others} answered · ${ago(s.rollT)}` : 'No roll call yet. A roll call asks every runner to answer with their status.';
     ui.runners = swap(ui.runners, h('div', { class: 'chq-runners' }, rs.length ? rs.map((r) => runnerRow(r, now)) : h('div', { class: 'empty', text: 'Nobody yet. Runners show up as their messages are heard: a status, a position or a roll-call answer.' })));
     // markers
@@ -178,7 +179,7 @@ export function chasquiView(root, { drawer, closeDrawer, toast, go, home, radio 
   function runnerRow(r, now) {
     const d = chq.distTo(r), s = chq.s;
     const ans = s.rollSeq && r.ansSeq === s.rollSeq;
-    const sub = [r.me ? 'this repeater' : null, ago(r.tSeen), r.hops ? `${r.hops} hop${r.hops === 1 ? '' : 's'}` : 'direct', d ? `${dist(d.km)} ${compass(d.deg)}` : null, r.note].filter(Boolean).join(' · ');
+    const sub = [r.me ? 'this repeater' : r.post ? 'command post' : null, ago(r.tSeen), r.hops ? `${r.hops} hop${r.hops === 1 ? '' : 's'}` : 'direct', d ? `${dist(d.km)} ${compass(d.deg)}` : null, r.note].filter(Boolean).join(' · ');
     return h('button', { class: `chq-r${r.help ? ' help' : ''}${now - r.tSeen > STALE ? ' stale' : ''}`, type: 'button', onclick: () => runnerDrawer(r) },
       h('i', { class: `dot t-${TONE[r.st] || 'mute'}` }),
       h('span', { class: 'chq-r-t' }, h('b', { text: r.name }), h('small', { text: sub })),

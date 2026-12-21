@@ -82,7 +82,8 @@ async def story():
     await heard('Cruz', '^M a1z WATER 38.73100,-121.26000 Spring by the oak'); await asyncio.sleep(gap)
     await heard('Ana', '^T SPOT trail washed out past the second gate'); await asyncio.sleep(gap)
     await heard('Eli', 'radio check, anyone on the team channel?'); await asyncio.sleep(gap * 3)
-    await heard('Dee', '^H 38.72500,-121.15800 twisted ankle at the creek')
+    await heard('Dee', '^H 38.72500,-121.15800 twisted ankle at the creek'); await asyncio.sleep(gap)
+    await heard('P4 Console', '^R 7'); asyncio.ensure_future(answer_roll(7))      # another command post calls a roll
     while True:
         await asyncio.sleep(20 if not FAST else 4)
         who = random.choice(list(RUNNERS)); la, lo = RUNNERS[who]

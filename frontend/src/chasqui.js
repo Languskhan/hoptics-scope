@@ -56,7 +56,7 @@ export const chq = (() => {
         if (!r || !str(r.name, 32)) continue;
         s.runners.push({ name: str(r.name, 32), st: Number.isInteger(r.st) && r.st >= 0 && r.st < 8 ? r.st : 0, help: !!r.help, me: !!r.me,
           hasPos: !!r.hasPos && coord(r.lat, r.lon), lat: +r.lat || 0, lon: +r.lon || 0, tPos: +r.tPos || 0, tSeen: +r.tSeen || 0,
-          ansSeq: +r.ansSeq || 0, hops: +r.hops || 0, snr: Number.isFinite(r.snr) ? r.snr : null, note: str(r.note, F.CHQ_NOTE), via: str(r.via, 12) });
+          ansSeq: +r.ansSeq || 0, post: !!r.post, hops: +r.hops || 0, snr: Number.isFinite(r.snr) ? r.snr : null, note: str(r.note, F.CHQ_NOTE), via: str(r.via, 12) });
       }
       for (const m of (Array.isArray(j.marks) ? j.marks : []).slice(0, MARKS)) {
         if (!m || !F.idOk(m.id) || !(m.kind >= 0 && m.kind < F.CHQ_MK.length) || !coord(m.lat, m.lon)) continue;
@@ -177,7 +177,10 @@ export const chq = (() => {
         log(LG.HELP, from, `NEEDS HELP${p ? ` at ${p}` : ' (no position)'}${m.note ? `: ${m.note}` : ''}`, x);
         if (now() - at < 600) bus.emit('help', { name: from, note: m.note, hasPos: m.hasPos, lat: m.lat, lon: m.lon });   // an old call read again: no alarm
         break;
-      case CQ.ROLL: log(LG.ROLL, from, `Roll call #${m.seq}`, x); break;          // another command post: noted only
+      case CQ.ROLL:                                                    // another command post (a console, another Scope): its roll call
+        r.post = true;                                                 // a command post: not counted as a runner who didn't answer
+        if (m.seq !== s.rollSeq) { s.rollSeq = m.seq; s.rollT = at; saveTeam().catch(() => {}); }   // is the one runners answer now; ours go on from it
+        log(LG.ROLL, from, `Roll call #${m.seq}`, x); break;
       case CQ.ANS: r.st = m.st; r.help = m.st === ST.HELP; r.ansSeq = m.seq; log(LG.ANS, from, `Answered roll call #${m.seq}: ${name(m.st)}`, x); break;
       case CQ.MARK: markPut(from, m.id, m.kind, m.lat, m.lon, m.note, false); log(LG.MARK, from, `Marker ${F.CHQ_MK[m.kind]} ${p}${m.note ? ` ${m.note}` : ''}`, x); break;
       case CQ.UNMARK: markDel(from, m.id); log(LG.MARK, from, 'Removed a marker', x); break;
@@ -311,6 +314,7 @@ export const chq = (() => {
     if (!r.ok) return r;
     log(LG.REPORT, 'You', `${F.CHQ_RP[kind]} report sent`); bump(); return r;
   }
+  setInterval(() => { if (!document.hidden) load(); }, 60000);        // a team made or left on another Scope screen
   setInterval(() => {                                                  // the names after a roll call, once the 3 s gap allows
     if (labelsDue && Date.now() - labelsDue >= GAP_MS && !canSend()) {
       labelsDue = 0;

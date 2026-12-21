@@ -6,6 +6,7 @@ import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
 import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 import { chq } from './chasqui.js';
+import { parse as chqParse } from './chq_fmt.js';
 import { chasquiView } from './chasqui_view.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
@@ -868,7 +869,7 @@ async function boot() {
   service.start();
   chat.on('change', paintBadges); mt.on('change', paintBadges); chq.on('change', paintBadges);
   chq.load();                                           // team traffic is read from the feed on every page
-  chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
+  chat.on('incoming', (m) => { if (!(chq.s.chan >= 0 && m.k === chat.key.ch(chq.s.chan) && chqParse(m.text))) chime(m.k?.startsWith('d:')); });   // team status lines: no chime mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
   api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
   try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }

@@ -541,7 +541,8 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 .chq-bar-r { align-items: flex-end; }
 .chq-title { display: flex; flex-direction: column; gap: 2px; } .chq-title b { font-size: 24px; font-weight: 600; letter-spacing: .01em; overflow-wrap: anywhere; }
 .row.wrap { flex-wrap: wrap; }
-.chq-st { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.chq-st { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; } .chq-st.off .btn { opacity: .55; } .chq-st.off .btn:hover { opacity: .8; }
+.chq-roll { display: block; }
 .btn.st { min-width: 74px; letter-spacing: .04em; font-weight: 600; color: currentColor; border-color: rgba(150, 185, 230, .2); }
 .btn.st.t-good { color: var(--good); } .btn.st.t-c1 { color: var(--c1); } .btn.st.t-warn { color: var(--warn); } .btn.st.t-mute { color: var(--ink2); } .btn.st.t-c3 { color: var(--c3); }
 .btn.st.on { border-color: currentColor; background: color-mix(in srgb, currentColor 16%, transparent); box-shadow: 0 0 18px -8px currentColor; }
