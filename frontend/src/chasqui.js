@@ -10,10 +10,10 @@
 // The team (name, key, button names) is kept in Scope's plugin settings, so every Scope screen on this repeater is
 // the same command post. Anyone signed in to the openHop dashboard can read those settings, and so the team code.
 // Runners, markers and the ops log are kept in this browser.
-import { emitter, feed, saveConfig, api, PLUGIN_ID, geo } from './core.js';
+import { emitter, feed, saveConfig, api, PLUGIN_ID, geo, hops as hopList } from './core.js';
 import { chat } from './chat.js';
 import * as F from './chq_fmt.js';
-import { teamKey, readTeamPacket } from './chq_crypto.js';
+import { teamKey, readTeamPacket, readTeamPayloadHex } from './chq_crypto.js';
 
 const { CQ, ST } = F;
 export const RUNNERS = 24, MARKS = 32, LOG = 300;
@@ -37,7 +37,9 @@ export const chq = (() => {
 
   // ---------- this browser's copy of the picture ----------
   let persistT = 0;
-  function persistSoon() { clearTimeout(persistT); persistT = setTimeout(persist, 800); }
+  // saved at most 800 ms after a change (a busy team can't keep putting it off), and when the page goes away
+  function persistSoon() { if (!persistT) persistT = setTimeout(() => { persistT = 0; persist(); }, 800); }
+  addEventListener('pagehide', () => persist());
   function persist() {
     if (!storeKey) return;
     try { localStorage.setItem(storeKey, JSON.stringify({ v: 1, runners: s.runners, marks: s.marks, log: s.log.slice(0, LOG), helpAck: s.helpAck, helpN: s.helpN, seen: [...seen.keys()].slice(-400) })); } catch { /* full or blocked */ }
@@ -147,7 +149,9 @@ export const chq = (() => {
   function markDel(owner, id) { const i = s.marks.findIndex((m) => m.owner === owner && m.id === id); if (i >= 0) s.marks.splice(i, 1); }
 
   // ---------- incoming ----------
-  function ingest({ ts, from, text, hops = 0, snr = null, via }) {
+  // ts: the sender's clock (only to tell repeats apart: a radio without GPS time can be hours off). heard: when this
+  // repeater received it (the feed's own time), or now. Ages and the log use `heard`, as the console uses its own clock.
+  function ingest({ ts, from, text, hops = 0, snr = null, via, heard = 0 }) {
     if (!s.on || !from || typeof text !== 'string') return;
     from = F.clean(from, 32); if (!from) return;
     const k = `${ts}|${from}|${text}`, t = Date.now();
@@ -157,7 +161,7 @@ export const chq = (() => {
     // our own line coming back (from the feed, when the companion sends through this repeater)
     const mine = from === myName() && sent.findIndex((x) => x.text === text && t - x.at < 180e3);
     if (mine !== false && mine >= 0) { sent.splice(mine, 1); return; }
-    const m = F.parse(text), at = ts && Math.abs(ts - now()) < 86400 ? ts : now(), x = { t: at, via, hops, snr };
+    const m = F.parse(text), at = heard > 0 && heard <= now() + 60 ? Math.floor(heard) : now(), x = { t: at, via, hops, snr };
     if (!m) { log(LG.CHAT, from, text, x); bump(); return; }
     const r = runner(from);
     if (!r) return;
@@ -185,10 +189,14 @@ export const chq = (() => {
     }
     bump();
   }
+  // openHop's live feed carries the whole packet (raw_packet) and its payload; its packet history only the payload.
+  // The payload is all that's needed; the hop count then comes from openHop's own path list.
   function fromPacket(p) {
-    if (!tk || p?.type !== 5 || !p.raw_packet) return;
-    const g = readTeamPacket(String(p.raw_packet), tk);
-    if (g) ingest({ ts: g.ts, from: g.from, text: g.text, hops: g.hops, snr: Number.isFinite(p.snr) ? p.snr : null, via: 'repeater' });
+    if (!tk || p?.type !== 5) return;
+    let g = typeof p.payload === 'string' ? readTeamPayloadHex(p.payload, tk) : null;
+    if (g) { const n = hopList(p.original_path, p.path_hash_size).length; g.hops = p.route === 1 || p.route === 0 ? n : 0; }
+    else if (p.raw_packet) g = readTeamPacket(String(p.raw_packet), tk);
+    if (g) ingest({ ts: g.ts, from: g.from, text: g.text, hops: g.hops, snr: Number.isFinite(p.snr) ? p.snr : null, via: 'repeater', heard: Number(p.timestamp) || 0 });
   }
   function catchUp() { for (const p of [...(feed.state.packets || [])].reverse()) fromPacket(p); }   // the feed keeps the last few hundred
   feed.on('packet', fromPacket);
@@ -342,14 +350,15 @@ export const chq = (() => {
     return { ok: true, text: note };
   }
   function code() { return s.on ? { code: F.codeMake(key), hex: F.toHex(key), name: s.team } : null; }
-  function ackHelp() { s.helpAck = s.helpN; bump(); }
+  function ackHelp() { s.helpAck = s.helpN; bump(); persist(); }
   function setHome(lat, lon) { if (Number.isFinite(lat) && Number.isFinite(lon)) s.home = { lat, lon }; }
   function distTo(r) { const h = home(); return h && r.hasPos ? geo(h[0], h[1], r.lat, r.lon) : null; }
   function runners() {
     return [...s.runners].sort((a, b) => (b.help - a.help) || (b.tSeen - a.tSeen));
   }
   function exportLog() {
-    const q = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+    // quoted, and a cell that a spreadsheet would run as a formula (= + - @, tab, return) gets a leading ' (CSV injection)
+    const q = (x) => { let v = String(x ?? ''); if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`; return `"${v.replace(/"/g, '""')}"`; };
     const rows = [['time_utc', 'who', 'kind', 'text', 'heard_by', 'hops', 'snr_db'].join(',')];
     for (const e of [...s.log].reverse()) rows.push([new Date(e.t * 1000).toISOString(), q(e.who), e.kind, q(e.text), e.via, e.hops || '', e.snr ?? ''].join(','));
     return rows.join('\n') + '\n';

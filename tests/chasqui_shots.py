@@ -52,7 +52,8 @@ async def main():
             check(await pg.locator('.chq-r').count() >= 5, 'after a reload, the runners are still there')
             # sending needs the companion
             await pg.click('button:has-text("Roll call")'); await pg.wait_for_timeout(300)
-            check(await pg.is_visible('text=Connect the companion to send'), 'roll call needs the companion')
+            tt = await pg.evaluate("document.querySelector('.toast')?.textContent || ''")
+            check('Connect the companion to send' in tt, f'roll call needs the companion ({tt})')
             # connect the companion in Chat, then come back
             await pg.goto(base + '#/chat'); await pg.wait_for_timeout(800)
             btn = pg.locator('.gate button.primary').first

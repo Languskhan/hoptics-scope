@@ -46,9 +46,13 @@ def team_packet(key, line, hops=1, hash_size=2, ts=None):
     return bytes([(5 << 2) | 1, ((hash_size - 1) << 6) | hops]) + path + payload
 
 def record(raw, tx=False):
+    # as openHop's live feed sends it: the whole packet, its payload, and the path as a list of hash strings
+    hs, n = (raw[1] >> 6) + 1, raw[1] & 63
+    path = [raw[2 + i * hs:2 + (i + 1) * hs].hex().upper() for i in range(n)]
+    pay = raw[2 + n * hs:]
     return {'timestamp': time.time(), 'type': (raw[0] >> 2) & 15, 'route': raw[0] & 3, 'rssi': random.randint(-118, -70), 'snr': round(random.uniform(-9, 9), 1),
-            'transmitted': tx, 'is_duplicate': False, 'packet_hash': '%016x' % random.getrandbits(64), 'raw_packet': raw.hex(), 'payload_length': len(raw) - 2,
-            'length': len(raw), 'airtime_ms': 300, 'tx_delay_ms': 0, 'path_hash_size': 2, 'original_path': None, 'src_hash': None, 'dst_hash': None}
+            'transmitted': tx, 'is_duplicate': False, 'packet_hash': '%016x' % random.getrandbits(64), 'raw_packet': raw.hex(), 'payload': pay.hex(), 'payload_length': len(pay),
+            'length': len(raw), 'airtime_ms': 300, 'tx_delay_ms': 0, 'path_hash_size': hs, 'original_path': json.dumps(path), 'src_hash': None, 'dst_hash': None}
 
 RUNNERS = {
     'Ana':  (38.7012, -121.1805), 'Ben': (38.6650, -121.1520), 'Cruz': (38.7400, -121.2700),
@@ -57,7 +61,7 @@ RUNNERS = {
 FEED, HISTORY = set(), []
 
 async def to_feed(rec):
-    HISTORY.insert(0, rec); del HISTORY[200:]
+    HISTORY.insert(0, {k: v for k, v in rec.items() if k not in ('raw_packet', 'path_hash_size')}); del HISTORY[200:]   # openHop's history: payload only
     for ws in list(FEED):
         try: await ws.send_str(json.dumps({'type': 'packet', 'data': rec}))
         except Exception: FEED.discard(ws)

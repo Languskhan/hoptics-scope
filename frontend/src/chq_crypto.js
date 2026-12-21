@@ -82,7 +82,16 @@ export function readTeamPacket(rawHex, tk) {
   const pathBytes = hops * hashSize;
   if (i + pathBytes > b.length) return null;
   const path = b.slice(i, i + pathBytes); i += pathBytes;
-  const pay = b.subarray(i);
+  const g = readTeamPayload(b.subarray(i), tk);
+  return g && Object.assign(g, { hops: route === 1 || route === 0 ? hops : 0, hashSize, path });
+}
+
+// just the payload (openHop's `payload` field: its packet history keeps that, not the whole packet)
+export function readTeamPayloadHex(hex, tk) {
+  if (typeof hex !== 'string' || hex.length < 38 || hex.length > 512 || hex.length % 2 || !/^[0-9a-f]+$/i.test(hex)) return null;
+  return readTeamPayload(fromHex(hex), tk);
+}
+function readTeamPayload(pay, tk) {
   if (pay.length < 1 + 2 + 16 || pay[0] !== tk.hash) return null;
   const ct = pay.subarray(3);
   if (ct.length % 16) return null;
@@ -96,5 +105,5 @@ export function readTeamPacket(rawHex, tk) {
   const line = dec.decode(pt.subarray(5, end));
   const sep = line.indexOf(': ');
   if (sep <= 0) return null;                                            // Chasqui lines always carry a sender name
-  return { ts, from: line.slice(0, sep), text: line.slice(sep + 2), hops: route === 1 || route === 0 ? hops : 0, hashSize, path };
+  return { ts, from: line.slice(0, sep), text: line.slice(sep + 2), hops: 0, hashSize: 1, path: new Uint8Array(0) };
 }

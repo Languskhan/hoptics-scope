@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { aesEcbDecrypt, teamKey, readTeamPacket } from '../frontend/src/chq_crypto.js';
+import { aesEcbDecrypt, teamKey, readTeamPacket, readTeamPayloadHex } from '../frontend/src/chq_crypto.js';
 import { parse, CQ } from '../frontend/src/chq_fmt.js';
 
 // AES-128 against Node's, and FIPS-197 C.1
@@ -18,7 +18,7 @@ assert.equal(Buffer.from(aesEcbDecrypt(Buffer.from('000102030405060708090a0b0c0d
 
 // MeshCore's packets
 const lines = readFileSync(new URL('./fixtures_chasqui_packets.tsv', import.meta.url), 'utf8').trim().split('\n');
-const key = Buffer.from(lines[0], 'hex'), tk = teamKey(key);
+const key = Buffer.from(lines[0], 'hex'), tk = teamKey(key), other0 = teamKey(crypto.randomBytes(16));
 const rows = lines.slice(1).map((l) => { const [ts, hs, hops, raw, line] = l.split('\t'); return { ts: +ts, hs: +hs, hops: +hops, raw, line }; });
 assert.equal(rows.length, 6);
 for (const r of rows) {
@@ -27,6 +27,16 @@ for (const r of rows) {
   assert.equal(g.ts, r.ts); assert.equal(`${g.from}: ${g.text}`, r.line);
   assert.equal(g.hashSize, r.hs); assert.equal(g.hops, r.hops); assert.equal(g.path.length, r.hs * r.hops);
 }
+// openHop's packet history keeps only the payload: the same messages from that alone
+for (const r of rows) {
+  const b = Buffer.from(r.raw, 'hex'); let i = 1; if ((b[0] & 3) === 0 || (b[0] & 3) === 3) i += 4;
+  const pay = b.subarray(i + 1 + ((b[i] >> 6) + 1) * (b[i] & 63)).toString('hex');
+  const g = readTeamPayloadHex(pay, tk);
+  assert.ok(g && `${g.from}: ${g.text}` === r.line && g.ts === r.ts, `payload only: ${r.line}`);
+  assert.equal(readTeamPayloadHex(pay, other0), null);
+  assert.equal(readTeamPayloadHex(pay.slice(0, -2) + (pay.slice(-2) === '00' ? '01' : '00'), tk), null, 'tampered payload');
+}
+for (const s of [null, '', 'zz', '11', 'ab'.repeat(300)]) assert.equal(readTeamPayloadHex(s, tk), null);
 const got = rows.map((r) => readTeamPacket(r.raw, tk));
 assert.equal(parse(got[0].text).type, CQ.POS);
 assert.equal(parse(got[1].text).type, CQ.HELP); assert.equal(parse(got[1].text).note, 'twisted ankle at the creek');

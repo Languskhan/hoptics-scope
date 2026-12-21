@@ -365,7 +365,10 @@ export const chat = (() => {
     finally { clearTimeout(t); }
   }
   async function reloadChannels(link) {
-    const chans = await timed(link, link.getChannels(), "The companion didn't list its channels.");
+    // the list ends with a plain error reply, which a send waiting for its answer could take for its own: one at a time
+    const turn = await okTurn();
+    let chans;
+    try { chans = await timed(link, link.getChannels(), "The companion didn't list its channels."); } finally { turn(); }
     if (link !== conn) throw new Error('The companion link changed.');
     s.channels = chans.filter((x) => x.name && x.name.trim()).map((x) => ({ idx: x.channelIdx, name: x.name.slice(0, 32) }));
     bus.emit('change');

@@ -117,7 +117,10 @@ export function chasquiView(root, { drawer, closeDrawer, toast, go, home, radio 
     // title and link state
     clear(ui.title).append(h('span', { class: 'eyebrow', text: 'Chasqui team' }), h('b', { text: s.team }));
     const linked = chat.s.status === 'online';
-    const pills = [h('span', { class: 'pill good' }, h('i', { class: 'dot' }), 'Listening on the repeater')];
+    const pills = [h('span', { class: 'pill good' }, h('i', { class: 'dot' }), 'Listening on the repeater'),
+      // swaps its words when sound is allowed, but stays in place: the first tap must not move the buttons under it
+      h('span', { class: 'pill chq-snd', title: 'Browsers play sound only after someone has tapped or clicked the page' },
+        h('span', { class: 'chq-snd-off t-warn', text: 'Tap the page once so alarms can sound' }), h('span', { class: 'chq-snd-on t-good', text: 'Alarm sound on' }))];
     if (!linked) pills.push(h('span', { class: 'pill mute' }, 'Companion not linked'), h('button', { class: 'btn ghost sm', type: 'button', onclick: () => go('chat'), text: 'Connect to send' }));
     else if (s.chan >= 0) pills.push(h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `Sending as ${chat.s.self?.name || chat.s.name}`));
     else if (s.chanErr) pills.push(h('span', { class: 'pill bad', title: s.chanErr, text: 'Team channel problem' }), h('button', { class: 'linkish', type: 'button', onclick: () => toast(s.chanErr), text: 'Why?' }));

@@ -804,6 +804,7 @@ function applyPrefs() {
 // unread counts on the Chat menu item, and an optional chime
 function paintBadges() {
   const ch = nav.querySelector('.nav-i[data-id="chasqui"]'), help = chq.s.on && chq.s.helpN > chq.s.helpAck ? chq.s.runners.filter((r) => r.help && !r.me).length : 0;
+  document.title = help ? `(${help}) NEED HELP · Hoptics Scope` : 'Hoptics Scope';   // seen on a background tab too
   if (ch) { let hb = ch.querySelector('.badge'); if (!help) hb?.remove(); else { if (!hb) { hb = h('span', { class: 'badge bad' }); ch.append(hb); } hb.textContent = String(help); } }
   const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
   const a = nav.querySelector('.nav-i[data-id="chat"]');
@@ -814,7 +815,7 @@ function paintBadges() {
   b.textContent = n > 99 ? '99+' : String(n);
 }
 let audio = null;
-addEventListener('pointerdown', () => { if (!audio) { try { audio = new AudioContext(); } catch { audio = false; } } }, { once: true });
+addEventListener('pointerdown', () => { if (!audio) { try { audio = new AudioContext(); document.documentElement.classList.add('snd'); } catch { audio = false; } } }, { once: true });
 function chime(dm) {
   const want = prefs.get('sound') || 'off';
   if (want === 'off' || (want === 'dm' && !dm) || !audio || document.hidden === false && current === 'chat') return;
