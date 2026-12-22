@@ -4,20 +4,25 @@
 //   - from the repeater's packet feed, with the team key (chq_crypto.js): no companion link needed, nothing sent;
 //   - from the companion chat, while Scope holds the link and the companion has the team channel.
 // Out: only when you tap something, through the companion chat (chat.sendChannel), so every line also shows in the
-// team chat with Message Detective. Gaps, as on the console: 1 s apart and 10 a minute for chat, at least 3 s between
-// Chasqui lines, one roll call a minute, a position share at most every 20 s. No beacon: the command post is the
-// repeater, which doesn't move. Its position is the repeater's location from openHop.
+// team chat with Message Detective. Gaps, as on the console: at least 3 s between team lines and 10 a minute, one roll
+// call a minute, a position share at most every 20 s. No beacon: the command post is the repeater, which doesn't
+// move. Its position is the repeater's location from openHop.
+// The gaps belong to the plugin as a whole, not to one page, like the advert cooldown (chat.js): the recent send times
+// are kept in Scope's openHop settings (chasqui_air), which every tab, browser and session reads and which survives a
+// refresh. A page claims its send there before anything goes out and reads the claim back; if the record can't be
+// read or written, nothing is sent. Tabs in one browser also take turns (Web Locks where the page has them) and
+// reserve the send in localStorage first, synchronously.
 // The team (name, key, button names) is kept in Scope's plugin settings, so every Scope screen on this repeater is
 // the same command post. Anyone signed in to the openHop dashboard can read those settings, and so the team code.
 // Runners, markers and the ops log are kept in this browser.
-import { emitter, feed, saveConfig, api, PLUGIN_ID, geo, hops as hopList } from './core.js';
+import { emitter, feed, saveConfig, api, PLUGIN_ID, geo, hops as hopList, randomId } from './core.js';
 import { chat } from './chat.js';
 import * as F from './chq_fmt.js';
 import { teamKey, readTeamPacket, readTeamPayloadHex } from './chq_crypto.js';
 
 const { CQ, ST } = F;
 export const RUNNERS = 24, MARKS = 32, LOG = 300;
-const GAP_MS = 3000, ROLL_GAP_MS = 60000, POS_GAP_MS = 20000, CHAT_GAP_MS = 1000, CHAT_PER_MIN = 10;
+const GAP_MS = 3000, ROLL_GAP_MS = 60000, POS_GAP_MS = 20000, PER_MIN = 10, MIN_MS = 60000;
 export const LG = { POS: 'pos', STAT: 'stat', HELP: 'help', ROLL: 'roll', ANS: 'ans', MARK: 'mark', REPORT: 'report', TEAM: 'team', CHAT: 'chat' };
 
 export const chq = (() => {
@@ -29,8 +34,7 @@ export const chq = (() => {
   let key = null, tk = null, storeKey = '';
   const seen = new Map();                  // ts|from|text -> ms: each message counts once, whichever way it came
   const sent = [];                         // our own recent lines, so their echo from the feed isn't counted again
-  let lastSend = 0, lastRoll = 0, lastPos = 0, labelsDue = 0;
-  const chatTimes = [];
+  let labelsDue = 0;
   const now = () => Math.floor(Date.now() / 1000);
   const bump = () => { s.ver++; bus.emit('change', s); persistSoon(); };
   const myName = () => chat.s.self?.name || chat.s.name || 'Scope';
@@ -209,26 +213,80 @@ export const chq = (() => {
     ingest({ ts: m.t, from: m.from, text: m.text, hops: typeof m.hops === 'number' ? m.hops : 0, snr: Number.isFinite(m.snr) ? m.snr : null, via: 'companion' });
   });
 
-  // ---------- outgoing ----------
-  function wait() {
-    const t = Date.now();
-    while (chatTimes.length && t - chatTimes[0] > 60000) chatTimes.shift();
-    let w = 0;
-    if (lastSend) w = Math.max(w, GAP_MS - (t - lastSend), CHAT_GAP_MS - (t - lastSend));
-    if (chatTimes.length >= CHAT_PER_MIN) w = Math.max(w, 60000 - (t - chatTimes[0]));
-    return Math.max(0, w);
+  // ---------- outgoing: one send budget for the whole plugin ----------
+  // { id, times: the last sends (ms, at most PER_MIN), roll: last roll call, pos: last position share }
+  const AIR_KEY = 'hoptics.scope.chq.air', AIR_LOCK = 'hoptics.scope.chasqui';
+  const EMPTY = Object.freeze({ id: '', times: [], roll: 0, pos: 0 });
+  const num = (x) => (Number.isFinite(x) && x > 0 ? x : 0);
+  const airOf = (x) => (x && typeof x === 'object'
+    ? { id: typeof x.id === 'string' ? x.id : '', times: (Array.isArray(x.times) ? x.times.map(num).filter(Boolean) : []).sort((a, b) => a - b).slice(-PER_MIN), roll: num(x.roll), pos: num(x.pos) }
+    : null);
+  const localAir = () => { try { return airOf(JSON.parse(localStorage.getItem(AIR_KEY) || 'null')) || EMPTY; } catch { return EMPTY; } };
+  const setLocalAir = (a) => { try { localStorage.setItem(AIR_KEY, JSON.stringify(a)); } catch { /* storage may be blocked */ } };
+  const readAir = async () => airOf((await api(`/api/plugins/settings?id=${PLUGIN_ID}`))?.config?.chasqui_air) || EMPTY;
+  const withLock = (fn) => (globalThis.navigator?.locks?.request ? globalThis.navigator.locks.request(AIR_LOCK, fn) : fn());
+  let air = EMPTY;                                                     // the shared record as this page last saw it
+  const merge = (...xs) => ({ id: '', times: [...new Set(xs.flatMap((a) => a.times))].sort((a, b) => a - b).slice(-PER_MIN), roll: Math.max(...xs.map((a) => a.roll)), pos: Math.max(...xs.map((a) => a.pos)) });
+  // ms to wait before a line of this kind ('line', 'roll' or 'pos'), and why. A time from a clock a little fast in
+  // another browser counts as now; one more than a minute ahead can't be real and is ignored, so a wrong clock can't
+  // hold the team off for longer than the gaps themselves.
+  const live = (x, t) => (x > t + MIN_MS ? 0 : Math.min(x, t));
+  function waitOf(a, kind, t = Date.now()) {
+    const c = (x) => live(x, t), times = a.times.map(c).filter((x) => x && t - x < MIN_MS).sort((x, y) => x - y);
+    let w = times.length ? GAP_MS - (t - times.at(-1)) : 0, why = 'Slow down';
+    if (times.length >= PER_MIN) w = Math.max(w, MIN_MS - (t - times[times.length - PER_MIN]));
+    if (kind === 'roll' && c(a.roll) && ROLL_GAP_MS - (t - c(a.roll)) > w) { w = ROLL_GAP_MS - (t - c(a.roll)); why = 'One roll call a minute'; }
+    if (kind === 'pos' && c(a.pos) && POS_GAP_MS - (t - c(a.pos)) > w) { w = POS_GAP_MS - (t - c(a.pos)); why = 'Position sent a moment ago'; }
+    return { w: Math.max(0, w), why };
   }
-  function canSend() {
+  const NO_RECORD = "Scope couldn't check the team's send limits with openHop, so nothing was sent. Try again in a moment.";
+  const slow = ({ w, why }) => `${why}: ${Math.ceil(w / 1000)} s`;
+  const after = (a, kind, t) => ({ id: randomId(), times: [...a.times.map((x) => live(x, t)).filter((x) => x && t - x < MIN_MS), t].sort((x, y) => x - y).slice(-PER_MIN),
+    roll: kind === 'roll' ? t : live(a.roll, t), pos: kind === 'pos' ? t : live(a.pos, t) });
+  function claim(kind) {
+    // this browser first, synchronously, so two tabs can't both start
+    const t0 = Date.now(), before = localAir(), here = waitOf(merge(before, air), kind, t0);
+    if (here.w) return Promise.resolve({ text: slow(here) });
+    const held = after(merge(before, air), kind, t0);
+    setLocalAir(held);
+    const undo = () => { if (localAir().id === held.id) setLocalAir(before); };
+    return withLock(async () => {
+      let shared;
+      try { shared = await readAir(); } catch { undo(); return { text: NO_RECORD }; }
+      air = shared;
+      const t = Date.now(), all = merge(shared, before), wt = waitOf(all, kind, t);
+      if (wt.w) { undo(); return { text: slow(wt) }; }
+      const mine = after(all, kind, t);
+      try {
+        await saveConfig({ chasqui_air: mine }, { restart: false });
+        const back = await readAir();
+        air = back;
+        if (back.id !== mine.id) { undo(); return { text: 'Another Scope screen just sent to the team. Try again in a moment.' }; }
+      } catch { undo(); return { text: NO_RECORD }; }
+      setLocalAir(mine);
+      return { ok: true };
+    });
+  }
+  function linkWhy() {
     if (!s.on) return 'Join or create a team first.';
     if (chat.s.status !== 'online') return 'Connect the companion to send (Chat). Listening works without it.';
     if (s.chan < 0) return s.chanErr || 'The team channel is being set up on the companion. Try again in a moment.';
-    const w = wait();
-    return w ? `Slow down: ${Math.ceil(w / 1000)} s` : '';
+    return '';
   }
-  async function send(text) {
-    const why = canSend();
+  function canSend(kind = 'line') {
+    const link = linkWhy();
+    if (link) return link;
+    const wt = waitOf(merge(air, localAir()), kind);
+    return wt.w ? slow(wt) : '';
+  }
+  // every team line goes through here: limits claimed plugin-wide first, then one channel send, never retried
+  async function send(text, kind = 'line') {
+    const why = canSend(kind);
     if (why) return { ok: false, text: why };
-    lastSend = Date.now(); chatTimes.push(lastSend);
+    const c = await claim(kind);
+    if (!c.ok) return { ok: false, text: c.text };
+    const again = linkWhy();                                           // the link may have changed while claiming
+    if (again) return { ok: false, text: again };
     sent.push({ text, at: Date.now() }); if (sent.length > 30) sent.shift();
     const m = await chat.sendChannel(s.chan, text);
     if (!m || m.stage === 'failed') return { ok: false, text: m?.err ? `Not sent: ${m.err}.` : 'Not sent: the companion link closed.' };
@@ -253,19 +311,16 @@ export const chq = (() => {
   async function sharePos() {
     const h = home();
     if (!h) return { ok: false, text: 'Set the repeater location in openHop first.' };
-    if (lastPos && Date.now() - lastPos < POS_GAP_MS) return { ok: false, text: 'Position sent a moment ago.' };
-    const r = await send(F.makePos(h[0], h[1], s.mySt));
+    const r = await send(F.makePos(h[0], h[1], s.mySt), 'pos');
     if (!r.ok) return r;
-    lastPos = Date.now();
     const m = me(); if (m) { Object.assign(m, { hasPos: true, lat: h[0], lon: h[1], tPos: now(), tSeen: now(), st: s.mySt }); }
     log(LG.POS, 'You', 'Shared the repeater position'); bump(); return r;
   }
   async function roll() {
-    if (lastRoll && Date.now() - lastRoll < ROLL_GAP_MS) return { ok: false, text: 'One roll call a minute.' };
     const seq = (s.rollSeq % 999) + 1;
-    const r = await send(F.makeRoll(seq));
+    const r = await send(F.makeRoll(seq), 'roll');
     if (!r.ok) return r;
-    s.rollSeq = seq; s.rollT = now(); lastRoll = Date.now();
+    s.rollSeq = seq; s.rollT = now();
     if (s.labels.some(Boolean)) labelsDue = Date.now();                // the names follow, 3 s later, for late joiners
     saveTeam().catch(() => {});
     log(LG.ROLL, 'You', `Roll call #${seq}`); bump(); return r;
@@ -367,7 +422,7 @@ export const chq = (() => {
     for (const e of [...s.log].reverse()) rows.push([new Date(e.t * 1000).toISOString(), q(e.who), e.kind, q(e.text), e.via, e.hops || '', e.snr ?? ''].join(','));
     return rows.join('\n') + '\n';
   }
-  const wait_ = () => Math.ceil(wait() / 1000);
+  const wait_ = (kind = 'line') => Math.ceil(waitOf(merge(air, localAir()), kind).w / 1000);
 
   return { s, on: bus.on, load, create, join, leave, code, addToCompanion, setStatus, help, sharePos, roll, setLabels, mark, unmark, report, chat: chatTo,
     canSend, wait: wait_, ackHelp, setHome, distTo, runners, exportLog, ingest, findChan };

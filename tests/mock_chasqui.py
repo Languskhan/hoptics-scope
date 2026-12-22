@@ -86,7 +86,7 @@ async def story():
     await heard('P4 Console', '^R 7'); asyncio.ensure_future(answer_roll(7))      # another command post calls a roll
     while True:
         await asyncio.sleep(20 if not FAST else 4)
-        who = random.choice(list(RUNNERS)); la, lo = RUNNERS[who]
+        who = random.choice([r for r in RUNNERS if r != 'Dee']); la, lo = RUNNERS[who]   # Dee keeps calling for help
         la += random.uniform(-.004, .004); lo += random.uniform(-.004, .004); RUNNERS[who] = (la, lo)
         await heard(who, f'^P {la:.5f},{lo:.5f} {random.choice(["OK", "MOVE", "OK"])}')
 
