@@ -805,10 +805,9 @@ function applyPrefs() {
 // unread counts on the Chat menu item, and an optional chime
 function paintBadges() {
   const ch = nav.querySelector('.nav-i[data-id="chasqui"]'), help = chq.s.on && chq.s.helpN > chq.s.helpAck ? chq.s.runners.filter((r) => r.help && !r.me).length : 0;
-  document.title = help ? `(${help}) NEED HELP · Hoptics Scope` : 'Hoptics Scope';   // seen on a background tab too
   if (ch) { let hb = ch.querySelector('.badge'); if (!help) hb?.remove(); else { if (!hb) { hb = h('span', { class: 'badge bad' }); ch.append(hb); } hb.textContent = String(help); } }
   const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
-  document.title = `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;
+  document.title = help ? `(${help}) NEED HELP · Hoptics Scope` : `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;   // seen on a background tab too; a call for help comes before unread chat
   const a = nav.querySelector('.nav-i[data-id="chat"]');
   if (!a) return;
   let b = a.querySelector('.badge');

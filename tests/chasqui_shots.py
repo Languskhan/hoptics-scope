@@ -42,6 +42,7 @@ async def main():
             check(await pg.is_visible('text=radio check, anyone on the team channel?'), 'plain team chat in the traffic')
             await pg.wait_for_timeout(2500)
             check(await pg.is_visible('.chq-alarm'), 'NEED HELP alarm')
+            check('NEED HELP' in await pg.title(), 'NEED HELP in the tab title')
             await pg.wait_for_timeout(4000)
             line = await pg.locator('.chq-roll').first.inner_text()
             check('Roll call #7' in line and 'answered' in line, f"another command post's roll call is followed ({line})")
