@@ -808,6 +808,7 @@ function paintBadges() {
   document.title = help ? `(${help}) NEED HELP · Hoptics Scope` : 'Hoptics Scope';   // seen on a background tab too
   if (ch) { let hb = ch.querySelector('.badge'); if (!help) hb?.remove(); else { if (!hb) { hb = h('span', { class: 'badge bad' }); ch.append(hb); } hb.textContent = String(help); } }
   const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
+  document.title = `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;
   const a = nav.querySelector('.nav-i[data-id="chat"]');
   if (!a) return;
   let b = a.querySelector('.badge');

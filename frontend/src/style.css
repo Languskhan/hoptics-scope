@@ -14,6 +14,7 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 var(--f); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
+* { scrollbar-width: thin; scrollbar-color: rgba(150, 185, 230, .25) transparent; }
 :focus-visible { outline: 2px solid var(--c1); outline-offset: 2px; border-radius: 8px; }
 .bg { position: fixed; inset: 0; z-index: -1; pointer-events: none;
   background:
@@ -245,6 +246,14 @@ button { cursor: pointer; }
 .conv-list { padding: 12px; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
 .conv-list .search { margin-bottom: 8px; min-width: 0; width: 100%; }
 .conv-items, .conv-head { display: contents; }
+.conv-list.tabbed { overflow: hidden; min-height: 0; }
+.conv-list.tabbed .conv-items { display: flex; flex-direction: column; gap: 2px; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.conv-list.tabbed .conv { flex: none; }
+.conv-tabs { flex-wrap: nowrap; margin-bottom: 8px; } .conv-tabs button { flex: 1 1 auto; display: inline-flex; gap: 6px; align-items: center; justify-content: center; padding: 6px 8px; }
+.conv-r { display: flex; flex-direction: column; gap: 3px; align-items: flex-end; align-self: start; padding-top: 2px; } .conv-r small { color: var(--ink3); font-size: 11px; white-space: nowrap; }
+.conv-who { flex: 1 1 120px; min-width: 0; } .conv-who b, .conv-who small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .conv-who small { color: var(--ink3); font-size: 12px; }
+.conv-top .btn { white-space: nowrap; }
+.day { align-self: center; color: var(--ink3); font-size: 11.5px; padding: 2px 10px; border-radius: 99px; background: rgba(150, 185, 230, .06); }
 .conv-h { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink3); padding: 12px 8px 6px; }
 .conv { display: grid; grid-template-columns: 36px 1fr auto; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 12px; background: none; text-align: left; }
 .conv:hover { background: rgba(150, 185, 230, .06); } .conv.on { background: linear-gradient(90deg, rgba(95, 225, 255, .14), rgba(95, 225, 255, .03)); }
@@ -275,7 +284,7 @@ button { cursor: pointer; }
 .mention-i.on { background: rgba(95, 225, 255, .14); }
 .composer-in { flex: 1; resize: none; max-height: 120px; background: rgba(4, 8, 14, .6); border: 1px solid var(--line2); border-radius: 14px; padding: 11px 14px; outline: none; }
 .composer-in:focus { border-color: rgba(95, 225, 255, .5); box-shadow: 0 0 0 4px rgba(95, 225, 255, .1); }
-.composer-n { font-size: 11px; color: var(--ink3); font-family: var(--m); padding-bottom: 12px; }
+.composer-n { font-size: 11px; color: var(--ink3); font-family: var(--m); padding-bottom: 12px; white-space: nowrap; } .composer-n.over { color: var(--bad); font-weight: 600; }
 .gate { max-width: 560px; margin: 40px auto; padding: 36px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .gate h2 { margin: 6px 0 0; font-weight: 400; } .gate p { color: var(--ink2); margin: 0; }
 .gate .row { margin-top: 10px; }
@@ -351,7 +360,10 @@ button { cursor: pointer; }
 .form label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--ink3); }
 .form .search { min-width: 0; width: 100%; color: var(--ink); }
 .abanner { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(420px, calc(100vw - 40px)); padding: 16px; border-radius: 18px; background: rgba(17,24,36,.92); border: 1px solid rgba(255,184,77,.5); box-shadow: 0 24px 60px -20px rgba(0,0,0,.8), 0 0 30px -10px rgba(255,184,77,.5); color: var(--warn); animation: rise .4s var(--ease); backdrop-filter: blur(16px); }
+.stack { display: flex; flex-direction: column; gap: 18px; } .stack > * { margin-top: 0; margin-bottom: 0; }
 .abanner[hidden] { display: none; }
+/* keep clear of the message box */
+@media (min-width: 761px) { body:has(.v-chat .composer) .abanner { bottom: 148px; } }
 .ab-t { display: flex; justify-content: space-between; align-items: center; } .ab-t b { font-variant-numeric: tabular-nums; }
 .ab-m { color: var(--ink); margin: 10px 0 4px; font-size: 14px; }
 .abanner .row.gap { margin-top: 10px; }
@@ -588,7 +600,7 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 .chq-howto { margin: 6px 0; padding-left: 18px; color: var(--ink2); font-size: 13px; display: flex; flex-direction: column; gap: 6px; }
 .form.chq-names { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 12px 0; }
 .badge.bad { background: var(--bad); color: #fff; animation: chqflash 1.6s ease-in-out infinite; }
-.abanner.help { color: #fff; border-color: rgba(255, 93, 115, .8); background: rgba(120, 20, 40, .94); box-shadow: 0 24px 60px -20px rgba(0,0,0,.8), 0 0 40px -6px rgba(255, 93, 115, .9); }
+.abanner.help { z-index: 41; color: #fff; border-color: rgba(255, 93, 115, .8); background: rgba(120, 20, 40, .94); box-shadow: 0 24px 60px -20px rgba(0,0,0,.8), 0 0 40px -6px rgba(255, 93, 115, .9); }
 .abanner.help .btn { color: #fff; border-color: rgba(255, 255, 255, .45); }
 /* team map: runners in their status colour, HELP pulses, markers as tags */
 .dm-node.t-c1 { color: var(--c1); } .dm-node.t-c3 { color: var(--c3); } .dm-node.t-mute { color: var(--mute); }

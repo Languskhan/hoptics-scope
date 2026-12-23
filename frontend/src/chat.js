@@ -12,9 +12,12 @@ const ALLOWED = new Set([1, 2, 3, 4, 5, 7, 10, 13, 22, 31, 36, 56]);
 // is armed just before it is sent (armChannelWrite) and used once, so no other code can write any channel slot.
 const CMD_SET_CHANNEL = 32;
 const CHANNEL_TIMEOUT = 10000;
-const MAX_TEXT = 160;          // MeshCore practical text limit
+const MAX_TEXT = 160;          // MeshCore's text limit, in bytes; on a channel your name counts too
 const MAX_MSGS = 300;          // per conversation, in memory only
 const MAX_FRAME = 4096;
+const HIST_PAGE = 500;         // openHop's largest page of message history
+const HIST_PAGES = 40;         // how far back to look, newest first (40 pages = 20,000 messages)
+const enc = new TextEncoder();
 const ADVERT_WAIT = { zero: 10, flood: 60 };   // seconds before the next advert, so a busy finger can't spam the mesh
 const ADVERT_TIMEOUT = 30000;                  // openHop answers once it has transmitted, which can wait on a busy channel
 
@@ -69,14 +72,22 @@ const sameBytes = (a, b) => a && b && a.length === b.length && a.every((x, i) =>
 // ---------- chat model ----------
 export const chat = (() => {
   const bus = emitter();
-  const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), teamName: '' };
+  const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), hist: '', watching: 0, teamName: '' };
+  // Each companion keeps its own conversations: channel 0 on one is not channel 0 on another.
+  const stores = new Map();
+  const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: false }); return stores.get(name); };
   let conn = null;
   const key = { ch: (i) => `c:${i}`, dm: (pk) => `d:${pk}` };
 
-  function convo(k) { if (!s.convos.has(k)) s.convos.set(k, []); return s.convos.get(k); }
-  function add(k, m) {
-    const list = convo(k); list.push(m); if (list.length > MAX_MSGS) list.shift();
-    if (k !== s.active && !m.mine) s.unread.set(k, (s.unread.get(k) || 0) + 1);
+  function convo(k, st = store(s.name)) { if (!st.convos.has(k)) st.convos.set(k, []); return st.convos.get(k); }
+  function add(k, m, st = store(s.name)) {
+    const list = convo(k, st);
+    // openHop's history may have delivered this one already: count it as new, but show it once
+    const twin = m.mine ? null : list.find((x) => x.hid && !x.live && !x.mine && x.t === m.t && x.text === m.text);
+    if (twin) twin.live = true;
+    else { m.at = Date.now() / 1000; list.push(m); if (list.length > MAX_MSGS) list.shift(); }
+    // read only if this conversation is open on a page someone is on
+    if (!m.mine && (k !== s.active || !s.watching)) st.unread.set(k, (st.unread.get(k) || 0) + 1);
     if (!m.mine) bus.emit('incoming', { k, ...m });
     bus.emit('change');
   }
@@ -91,6 +102,8 @@ export const chat = (() => {
   async function connect(name) {
     if (!token()) return set('error', 'Sign in to the openHop dashboard first.');
     disconnect();
+    if (name !== s.name) { s.active = null; s.channels = []; s.contacts = []; }
+    s.convos = store(name).convos; s.unread = store(name).unread; s.hist = '';
     s.name = name; set('connecting');
     const c = new WsFrameConnection(wsUrl('/ws/companion_frame', { token: token(), companion_name: name }));
     conn = c;
@@ -103,6 +116,7 @@ export const chat = (() => {
         set('online');
         if (!s.active && s.channels.length) s.active = key.ch(s.channels[0].idx);
         drain();
+        loadHistory(c, name);
       } catch (e) { set('error', 'Connected, but the companion did not answer. Try again.'); }
     });
     c.on('disconnected', () => {
@@ -123,6 +137,79 @@ export const chat = (() => {
       .sort((a, b) => (b.last || 0) - (a.last || 0));
   }
 
+  // A conversation key for whoever sent or got a direct message: the contact if there is one,
+  // else a conversation already open under a longer or shorter form of the same key.
+  function dmKey(pre, st = store(s.name)) {
+    const who = s.contacts.find((c) => c.pk.startsWith(pre));
+    if (who) return key.dm(who.pk);
+    for (const k of st.convos.keys()) if (k[0] === 'd' && (k.slice(2).startsWith(pre) || pre.startsWith(k.slice(2)))) return k;
+    return key.dm(pre);
+  }
+  // Channel text arrives as "Name: message"
+  function named(text) {
+    const cut = text.indexOf(': '), ok = cut > 0 && cut < 40;
+    return { from: ok ? text.slice(0, cut) : 'Unknown', text: ok ? text.slice(cut + 2) : text };
+  }
+  const hopsOf = (n) => (n === 255 ? 'direct' : n & 0x3F);
+
+  // ---------- history ----------
+  // openHop keeps past messages for a companion that has message_history on (1.1.5 and later).
+  // Read-only, newest first, one page at a time; anything it can't answer leaves chat as it was.
+  async function loadHistory(link, name) {
+    const st = store(name);
+    const me = s.self?.publicKey ? hex(s.self.publicKey) : String(s.companions.find((c) => c.companion_name === name)?.public_key || '').replace(/^0x/, '').toLowerCase();
+    if (st.loading || !/^[0-9a-f]{64}$/.test(me)) return;
+    const here = () => conn === link;
+    const show = (v) => { if (here()) { s.hist = v; bus.emit('change'); } };
+    const page = async (since, limit) => {
+      const rows = await api(`/api/companion/messages?${new URLSearchParams({ companion_name: name, since, limit })}`, { timeout: 20000 });
+      if (!Array.isArray(rows)) throw new Error('no history');
+      if (!here()) throw new Error('link changed');   // never file one companion's messages under another
+      return rows.filter((x) => x && Number.isSafeInteger(x.id) && x.id > since);
+    };
+    st.loading = true; show('loading');
+    try {
+      if (st.top == null) {
+        // Pages only run oldest to newest, so find the newest id first: double the step, then halve the gap.
+        let lo = 0, step = 1024, row;
+        while (here() && (row = (await page(lo + step, 1))[0])) { lo = row.id; step *= 2; }
+        let hi = lo + step;
+        while (here() && hi - lo > HIST_PAGE) { const mid = Math.floor((lo + hi) / 2); row = (await page(mid, 1))[0]; if (row) lo = row.id; else hi = mid; }
+        if (!here()) return;
+        st.top = lo; st.low = lo;
+      }
+      for (let rows; here() && (rows = await page(st.top, HIST_PAGE)).length;) {   // what's new since last time
+        merge(st, me, rows); st.top = rows.at(-1).id; bus.emit('change');
+        if (rows.length < HIST_PAGE) break;
+      }
+      while (here() && st.low > 0 && st.pages < HIST_PAGES) {                       // then back in time
+        const from = Math.max(0, st.low - HIST_PAGE);
+        merge(st, me, (await page(from, HIST_PAGE)).filter((x) => x.id <= st.low));
+        st.low = from; st.pages++; bus.emit('change');
+        await new Promise((res) => setTimeout(res, 100));   // the Pi has a radio to run
+      }
+      show('on');
+    } catch { show('off'); } finally { st.loading = false; }
+  }
+  function merge(st, me, rows) {
+    const touched = new Set();
+    for (const x of rows) {
+      if (x.txt_type === 1 || x.txt_type === 3 || x.channel_data_type || typeof x.text !== 'string' || !x.text || !Number.isFinite(x.timestamp) || !Number.isFinite(x.created_at)) continue;
+      const sender = String(x.sender_key || '').toLowerCase(), mine = sender === me;
+      const other = String((mine ? x.recipient_key : sender) || '').toLowerCase();
+      if (x.is_channel ? !Number.isInteger(x.channel_idx) : !/^[0-9a-f]{12,64}$/.test(other)) continue;
+      const k = x.is_channel ? key.ch(x.channel_idx) : dmKey(other, st), list = convo(k, st), raw = x.text.slice(0, 400);
+      const said = mine ? { from: s.self?.name || 'Me', text: raw } : x.is_channel ? named(raw) : { from: s.contacts.find((c) => key.dm(c.pk) === k)?.name || other.slice(0, 8), text: raw };
+      // the same message seen live: keep that one, it knows more (receipt, repeats)
+      const twin = list.find((m) => !m.hid && !!m.mine === mine && m.text === said.text && (mine ? m.stage !== 'failed' && Math.abs(m.t - x.timestamp) < 60 : m.t === x.timestamp));
+      if (twin) { twin.hid = x.id; twin.live = true; twin.at = x.created_at; }
+      else if (mine) list.push({ ...said, mine: true, t: x.timestamp, at: x.created_at, hid: x.id, kind: x.is_channel ? 'ch' : 'dm', stage: 'past', repeats: [], target: k.slice(2), companion: s.name });
+      else list.push({ ...said, t: x.timestamp, at: x.created_at, hid: x.id, hops: Number.isInteger(x.path_len) ? hopsOf(x.path_len) : null, snr: Number.isFinite(x.snr) ? x.snr : null });
+      touched.add(list);
+    }
+    for (const list of touched) { list.sort((a, b) => a.at - b.at); if (list.length > MAX_MSGS) list.splice(0, list.length - MAX_MSGS); }
+  }
+
   let draining = false;
   async function drain() {
     if (!conn || draining) return; draining = true;
@@ -131,13 +218,12 @@ export const chat = (() => {
         const m = await conn.syncNextMessage();
         if (!m) break;
         if (m.channelMessage) {
-          const cm = m.channelMessage, text = String(cm.text || '').slice(0, 400);
-          const cut = text.indexOf(': ');
-          add(key.ch(cm.channelIdx), { from: cut > 0 && cut < 40 ? text.slice(0, cut) : 'Unknown', text: cut > 0 && cut < 40 ? text.slice(cut + 2) : text, t: cm.senderTimestamp, hops: cm.pathLen === 255 ? 'direct' : (cm.pathLen & 0x3F), snr: cm.snr });
+          const cm = m.channelMessage;
+          add(key.ch(cm.channelIdx), { ...named(String(cm.text || '').slice(0, 400)), t: cm.senderTimestamp, hops: hopsOf(cm.pathLen), snr: cm.snr });
         } else if (m.contactMessage) {
           const dm = m.contactMessage, pre = hex(dm.pubKeyPrefix);
           const who = s.contacts.find((c) => c.pk.startsWith(pre));
-          add(key.dm(who ? who.pk : pre), { from: who ? who.name : pre, text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: dm.pathLen === 255 ? 'direct' : (dm.pathLen & 0x3F), snr: dm.snr });
+          add(dmKey(pre), { from: who ? who.name : pre.slice(0, 8), text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: hopsOf(dm.pathLen), snr: dm.snr });
         }
       }
     } catch { /* link dropped */ } finally { draining = false; }
@@ -203,7 +289,7 @@ export const chat = (() => {
   async function sendTo(dest, text, link) {
     const k = dest.kind === 'ch' ? key.ch(dest.id) : key.dm(dest.id);
     const m = { mine: true, from: s.self?.name || 'Me', text, t: Date.now() / 1000, kind: dest.kind, stage: 'sending', repeats: [], target: dest.id, companion: dest.companion };
-    add(k, m);
+    add(k, m, store(dest.companion));   // shown with the companion it was written on
     pending.push(m);
     let turn = null;
     try {
@@ -226,9 +312,13 @@ export const chat = (() => {
     bus.emit('change');
     return m;
   }
+  // Bytes left for text in the open conversation. On a channel, "Name: " is sent with the message
+  // and counts; openHop cuts whatever is over the limit off the end without saying so.
+  const room = () => MAX_TEXT - (s.active?.[0] === 'c' ? enc.encode(`${s.self?.name || s.name}: `).length : 0);
+  const size = (text) => enc.encode(text).length;
   async function send(text) {
-    text = String(text || '').trim().slice(0, MAX_TEXT);
-    if (!text || !conn || !s.active) return;
+    text = String(text || '').trim();
+    if (!text || !conn || !s.active || size(text) > room()) return;
     return sendTo({ kind: s.active[0] === 'c' ? 'ch' : 'dm', id: s.active.slice(2), companion: s.name }, text, conn);
   }
   // A retry goes to the message's own recipient on the companion it was first sent
@@ -427,11 +517,33 @@ export const chat = (() => {
   }
   function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
 
-  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key, teamChannel, dropTeamChannel, sendChannel };
+  // A page showing chat calls this, and the function it returns when it closes.
+  function watch() { s.watching++; if (s.active) s.unread.delete(s.active); return () => { s.watching--; }; }
+
+  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key, room, size, watch, teamChannel, dropTeamChannel, sendChannel };
 })();
 
 // In the Chasqui team channel, Chasqui lines read as words, as on the console and the handhelds.
 const chqLine = (t) => { const m = chqParse(t); return m ? chqDescribe(m) : t; };
+
+// A contact's saved route. The byte packs two things: the top two bits are how long each hop's
+// code is, the low six are the number of hops. 0xFF (-1 here) means no route is known.
+export function routeText(len) {
+  if (len == null || len === -1 || len === 255) return 'no route yet · flood';
+  const n = len & 0x3F;
+  return n ? `${n} hop route` : 'direct';
+}
+// Everyone you have direct messages with, newest first.
+export function dmList(s) {
+  const by = new Map(s.contacts.map((c) => [`d:${c.pk}`, c])), out = [];
+  const keys = new Set([...s.convos].filter(([k, l]) => k[0] === 'd' && l.length).map(([k]) => k));
+  if (s.active?.[0] === 'd') keys.add(s.active);
+  for (const k of keys) {
+    const l = s.convos.get(k) || [], last = l.at(-1);
+    out.push({ k, name: by.get(k)?.name || l.findLast?.((m) => !m.mine)?.from || k.slice(2, 10), last, at: last ? last.at ?? last.t : Infinity });
+  }
+  return out.sort((a, b) => b.at - a.at);
+}
 
 // Plain-language explanation for a sent message.
 export function explain(m) {
@@ -450,6 +562,7 @@ export function explain(m) {
         : m.hash ? 'It went out, but no other repeater was heard passing it on. Nobody nearby may be listening right now, or your route is stale. Retry as flood.'
           : 'No sign of it on the air and no receipt. The companion may be busy; try again.',
     };
+    case 'past': return { tone: 'mute', title: 'Sent', text: "From openHop's message history. It keeps the message, but not whether a receipt came back." };
     default: return { tone: 'mute', title: '', text: '' };
   }
 }
@@ -492,10 +605,16 @@ export function mentionList(s, q, max = 30) {
 export function chatView(root, { drawer, compact = false }) {
   let unsub = chat.on('change', () => schedule());
   const unquick = prefs.get('verify') !== false ? service.quick(true) : () => {};   // fresher observer counts while chat is open
+  const unwatch = chat.watch();
   chat.loadCompanions();
-  const input = h('textarea', { class: 'composer-in', rows: 1, maxlength: MAX_TEXT, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
+  const input = h('textarea', { class: 'composer-in', rows: 1, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
-  const count = () => { counter.textContent = `${input.value.length}/${MAX_TEXT}`; };
+  const over = () => chat.size(input.value.trim()) > chat.room();
+  const count = () => {
+    counter.textContent = `${chat.size(input.value.trim())}/${chat.room()}`;
+    counter.classList.toggle('over', over());
+    counter.title = chat.s.active?.[0] === 'c' ? 'Bytes. Your name is sent with a channel message and counts towards the 160.' : 'Bytes';
+  };
   // @ picker: opens above the box while a mention is being typed
   const menuId = `mention-${compact ? 'c' : 'f'}`;
   const menu = h('div', { class: 'mention', id: menuId, role: 'listbox', 'aria-label': 'People to mention', hidden: true });
@@ -524,7 +643,7 @@ export function chatView(root, { drawer, compact = false }) {
     if (!q || !x) return;
     const tag = `@[${x.name}] `, rest = input.value.slice(input.selectionStart).replace(/^ /, '');
     const next = input.value.slice(0, q.at) + tag + rest;
-    if (next.length > MAX_TEXT) { counter.textContent = 'No room'; return; }   // never cut a message to fit a name
+    if (chat.size(next.trim()) > chat.room()) { counter.textContent = 'No room'; return; }   // never cut a message to fit a name
     input.value = next; count();
     input.focus(); input.setSelectionRange(q.at + tag.length, q.at + tag.length);
   }
@@ -542,28 +661,35 @@ export function chatView(root, { drawer, compact = false }) {
     e.preventDefault(); e.stopImmediatePropagation();
   });
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); doSend(); } });
-  function doSend() { const v = input.value; closeMenu(); input.value = ''; counter.textContent = `0/${MAX_TEXT}`; chat.send(v); }
+  function doSend() {
+    const v = input.value; closeMenu();
+    if (over()) { counter.textContent = `${chat.size(v.trim()) - chat.room()} too long`; return; }   // keep the text, never send half of it
+    input.value = ''; count(); chat.send(v);
+  }
   // MeshCore has no reply field, so a reply starts with @[Name], the mention the MeshCore app uses
   function reply(m) {
     const tag = `@[${mentionName(m.from)}] `;
-    input.value = (tag + input.value.replace(/^@\[[^\]]*\]\s*/, '')).slice(0, MAX_TEXT);
-    counter.textContent = `${input.value.length}/${MAX_TEXT}`;
+    input.value = tag + input.value.replace(/^@\[[^\]]*\]\s*/, ''); count();
     input.focus(); input.setSelectionRange(input.value.length, input.value.length);
   }
   let filter = '';
+  let tab = chat.s.active?.[0] === 'd' ? 'dm' : ['dm', 'ch', 'ct'].includes(prefs.get('chatTab')) ? prefs.get('chatTab') : 'ch';
+  const drafts = new Map(); let draftFor = null;   // unsent text stays with its own conversation
+  const painted = new WeakSet();                   // messages already shown, so they don't animate in again
   // The layout is built once per status; updates only refresh the list, header and thread,
   // so the composer is never detached and typing is never interrupted.
-  let shell = null, shellFor = '', listSig = '', threadSig = '', shownKey = null, frame = 0;
+  let shell = null, shellFor = '', listSig = '', threadSig = '', shownKey = null, shownLast = null, frame = 0;
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; render(); }); };
   const f = (n) => !filter || n.toLowerCase().includes(filter);
-  const item = (k, label, sub, badge) => h('button', { class: `conv${chat.s.active === k ? ' on' : ''}`, type: 'button', onclick: () => chat.open(k) },
-    h('span', { class: 'conv-av', text: label.replace(/[^\p{L}\p{N}#]/gu, '').slice(0, 2).toUpperCase() || '··' }),
-    h('span', { class: 'conv-t' }, h('b', { text: label }), h('small', { text: sub })),
-    badge ? h('span', { class: 'badge', text: badge }) : null);
+  const item = (x) => h('button', { class: `conv${chat.s.active === x.k ? ' on' : ''}`, type: 'button', onclick: () => chat.open(x.k) },
+    h('span', { class: 'conv-av', text: [...x.name.replace(/[^\p{L}\p{N}#]/gu, '')].slice(0, 2).join('').toUpperCase() || '··' }),
+    h('span', { class: 'conv-t' }, h('b', { text: x.name }), h('small', { text: x.sub })),
+    x.when || x.n ? h('span', { class: 'conv-r' }, x.when ? h('small', { text: x.when }) : null, x.n ? h('span', { class: 'badge', text: x.n }) : null) : null);
 
   function build() {
     const search = h('input', { class: 'search', placeholder: 'Find a channel or contact', value: filter, 'aria-label': 'Search' });
     search.addEventListener('input', () => { filter = search.value.toLowerCase(); render(); });
+    const tabs = h('div', { class: 'seg conv-tabs' });
     const items = h('div', { class: 'conv-items' });
     const head = h('div', { class: 'conv-head' });
     const thread = h('div', { class: 'thread' });
@@ -573,8 +699,8 @@ export function chatView(root, { drawer, compact = false }) {
         h('button', { class: 'btn ghost sm', type: 'button', onclick: () => chat.disconnect(), text: 'Release link' })),
       thread,
       h('footer', { class: 'composer' }, menu, input, counter, h('button', { class: 'btn primary', type: 'button', onclick: doSend, 'aria-label': 'Send' }, icon('send'))));
-    clear(root).append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, h('aside', { class: 'conv-list glass' }, search, items), pane));
-    return { items, head, thread };
+    clear(root).append(compact ? h('div', { class: 'chat-grid compact' }, pane) : h('div', { class: 'chat-grid' }, h('aside', { class: 'conv-list tabbed glass' }, search, tabs, items), pane));
+    return { search, tabs, items, head, thread };
   }
 
   function render() {
@@ -585,47 +711,84 @@ export function chatView(root, { drawer, compact = false }) {
       return;
     }
     if (shellFor !== 'online' || !shell) { shellFor = 'online'; shell = build(); listSig = threadSig = ''; shownKey = null; }
-    const unread = (k) => s.unread.get(k) || 0;
+    if (draftFor !== s.active) {
+      if (draftFor) drafts.set(draftFor, input.value);
+      input.value = drafts.get(s.active) || ''; draftFor = s.active; closeMenu(); count();
+    }
     // conversation list / picker: rebuilt only when something it shows changed
-    const lsig = [filter, s.active, s.self?.name, s.channels.map((c) => `${c.idx}:${c.name}:${unread(chat.key.ch(c.idx))}:${lastText(chat.key.ch(c.idx))}`).join('|'),
-      s.contacts.slice(0, 200).map((c) => `${c.pk}:${c.name}:${c.outPathLen}:${unread(chat.key.dm(c.pk))}`).join('|')].join('#');
+    const lists = groups(s), title = lists.dm.concat(lists.ch, lists.people, lists.infra).find((x) => x.k === s.active)?.name;
+    const sum = (l) => l.reduce((a, x) => a + (x.n || 0), 0);
+    const lsig = JSON.stringify([tab, filter, s.active, title, s.self?.name, s.hist, lists]);
     if (lsig !== listSig) {
       listSig = lsig;
-      const title = s.active?.[0] === 'c' ? s.channels.find((c) => chat.key.ch(c.idx) === s.active)?.name : s.contacts.find((c) => chat.key.dm(c.pk) === s.active)?.name;
-      const pill = h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `${compact ? 'MeshCore' : 'Linked'} · ${s.self?.name || s.name}`);
+      const me = s.self?.name || s.name;
       if (compact) {
         if (document.activeElement?.classList.contains('conv-select') && shell.head.contains(document.activeElement)) { listSig = ''; return paintThread(s); } // don't yank an open picker; it refreshes on the next update
-        const picker = h('select', { class: 'select conv-select', 'aria-label': 'Conversation', onchange: (e) => chat.open(e.target.value) },
-          h('optgroup', { label: 'Channels' }, s.channels.map((c) => { const k = chat.key.ch(c.idx); return h('option', { value: k, selected: k === s.active, text: `${c.name}${unread(k) ? ` (${unread(k)})` : ''}` }); })),
-          h('optgroup', { label: 'Contacts' }, s.contacts.slice(0, 200).map((c) => { const k = chat.key.dm(c.pk); return h('option', { value: k, selected: k === s.active, text: `${c.name}${unread(k) ? ` (${unread(k)})` : ''}` }); })));
-        clear(shell.head).append(picker, pill);
+        const inDm = new Set(lists.dm.map((x) => x.k));
+        const group = (label, l) => (l.length ? h('optgroup', { label }, l.map((x) => h('option', { value: x.k, selected: x.k === s.active, text: `${x.name}${x.n ? ` (${x.n})` : ''}` }))) : null);
+        const picker = h('select', { class: 'select conv-select', 'aria-label': 'Conversation', onchange: (e) => { chat.open(e.target.value); e.target.blur(); } },
+          group('Direct messages', lists.dm), group('Channels', lists.ch), group('Contacts', lists.people.filter((x) => !inDm.has(x.k))), group('Repeaters, rooms and sensors', lists.infra.filter((x) => !inDm.has(x.k))));
+        clear(shell.head).append(picker, h('span', { class: 'pill good' }, h('i', { class: 'dot' }), `MeshCore · ${me}`));
       } else {
-        clear(shell.head).append(h('b', { text: title || 'Pick a conversation' }), pill);
-        clear(shell.items).append(
-          h('div', { class: 'conv-h', text: 'Channels' }),
-          ...s.channels.filter((c) => f(c.name)).map((c) => item(chat.key.ch(c.idx), c.name, lastText(chat.key.ch(c.idx)), unread(chat.key.ch(c.idx)))),
-          h('div', { class: 'conv-h', text: `Contacts · ${s.contacts.length}` }),
-          ...s.contacts.filter((c) => f(c.name)).slice(0, 200).map((c) => item(chat.key.dm(c.pk), c.name, c.outPathLen < 0 ? 'no route yet · flood' : c.outPathLen === 0 ? 'direct' : `${c.outPathLen} hop route`, unread(chat.key.dm(c.pk)))));
+        clear(shell.head).append(h('span', { class: 'conv-who' }, h('b', { text: title || 'Pick a conversation', title: title || '' }), h('small', { text: `as ${me}` })), h('span', { class: 'pill good' }, h('i', { class: 'dot' }), 'Linked'));
+        clear(shell.tabs).append(...[['dm', 'Direct', sum(lists.dm)], ['ch', 'Channels', sum(lists.ch)], ['ct', 'Contacts', 0]].map(([v, l, n]) =>
+          h('button', { type: 'button', class: tab === v && !filter ? 'on' : '', 'aria-pressed': String(tab === v && !filter), onclick: () => { tab = v; prefs.set('chatTab', v); filter = ''; shell.search.value = ''; shell.items.scrollTop = 0; render(); } }, l, n ? h('span', { class: 'badge', text: n > 99 ? '99+' : n }) : null)));
+        const at = shell.items.scrollTop, hit = (l) => l.filter((x) => f(x.name)), out = [];
+        const sect = (label, l) => { if (l.length) out.push(h('div', { class: 'conv-h', text: `${label} · ${l.length}` }), ...l.map(item)); };
+        if (filter) {      // a search looks everywhere
+          sect('Direct messages', hit(lists.dm)); sect('Channels', hit(lists.ch)); sect('People', hit(lists.people)); sect('Repeaters, rooms and sensors', hit(lists.infra));
+          if (!out.length) out.push(h('div', { class: 'empty', text: 'Nothing matches.' }));
+        } else if (tab === 'dm') {
+          out.push(...lists.dm.map(item));
+          if (!out.length) out.push(h('div', { class: 'empty', text: s.hist === 'loading' ? 'Looking for your direct messages…' : 'No direct messages yet. Pick someone under Contacts to start one.' }));
+        } else if (tab === 'ch') out.push(...lists.ch.map(item));
+        else { sect('People', lists.people); sect('Repeaters, rooms and sensors', lists.infra); }
+        clear(shell.items).append(...out);
+        shell.items.scrollTop = at;
       }
     }
     paintThread(s);
   }
+  // What the list shows, as plain data
+  function groups(s) {
+    const n = (k) => s.unread.get(k) || 0, line = (m) => (m ? `${m.mine ? 'You: ' : ''}${m.text.slice(0, 60)}` : '');
+    const same = new Map(); for (const c of s.contacts) same.set(c.name, (same.get(c.name) || 0) + 1);
+    const contact = (c) => ({ k: chat.key.dm(c.pk), name: c.name, sub: `${routeText(c.outPathLen)}${same.get(c.name) > 1 ? ` · ${c.pk.slice(0, 6)}` : ''}`, n: n(chat.key.dm(c.pk)) });
+    return {
+      dm: dmList(s).map((x) => ({ k: x.k, name: x.name, sub: line(x.last) || 'New conversation', when: x.last ? stamp(x.at) : '', n: n(x.k) })),
+      ch: s.channels.map((c) => { const k = chat.key.ch(c.idx), m = s.convos.get(k)?.at(-1); return { k, name: c.name, sub: m ? `${m.mine ? 'You' : m.from}: ${m.text.slice(0, 60)}` : '', when: m ? stamp(m.at ?? m.t) : '', n: n(k) }; }),
+      people: s.contacts.filter((c) => c.type === 1).map(contact),
+      infra: s.contacts.filter((c) => c.type !== 1).map(contact),
+    };
+  }
+  const day = (t) => new Date(t * 1000).toDateString();
+  const today = (t) => day(t) === day(Date.now() / 1000);
+  const date = (t) => new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+  const stamp = (t) => (today(t) ? clock(t, false) : date(t));   // short, for the list
   function paintThread(s) {
     const msgs = s.convos.get(s.active) || [];
-    const tsig = `${s.active}|${verifyInfo().need}|${verifyInfo().feedOn}|` + msgs.map((m) => `${m.t}:${m.stage || ''}:${m.repeats?.length || 0}:${m.hops ?? ''}:${m.obs || 0}`).join('|');
+    const tsig = `${s.active}|${s.hist}|${verifyInfo().need}|${verifyInfo().feedOn}|` + msgs.map((m) => `${m.at}:${m.t}:${m.stage || ''}:${m.repeats?.length || 0}:${m.hops ?? ''}:${m.obs || 0}`).join('|');
     if (tsig === threadSig) return;
     threadSig = tsig;
     const t = shell.thread, switched = shownKey !== s.active;
-    const atBottom = switched || t.scrollHeight - t.scrollTop - t.clientHeight < 60;
-    shownKey = s.active;
-    clear(t).append(...(msgs.length ? msgs.map(bubble) : [h('div', { class: 'empty big', text: 'No messages yet in this session. New ones appear here live.' })]));
-    if (atBottom) t.scrollTop = t.scrollHeight;
+    const top = t.scrollTop, below = t.scrollHeight - top - t.clientHeight, atBottom = switched || below < 60;
+    const last = msgs.at(-1), older = !switched && last === shownLast;   // only the past changed: hold the place from the bottom
+    shownKey = s.active; shownLast = last;
+    const out = [];
+    msgs.forEach((m, i) => {
+      const at = m.at ?? m.t;
+      if (i ? day(at) !== day(msgs[i - 1].at ?? msgs[i - 1].t) : !today(at)) out.push(h('div', { class: 'day', text: today(at) ? 'Today' : date(at) }));
+      out.push(bubble(m, switched || painted.has(m) || (m.hid && !m.live))); painted.add(m);
+    });
+    const none = s.hist === 'loading' ? 'Loading earlier messages…' : s.hist === 'on' ? 'No messages here yet. New ones appear live.'
+      : 'No messages yet in this session. New ones appear here live. To keep them after a refresh, turn on message history for this companion in openHop.';
+    clear(t).append(...(out.length ? out : [h('div', { class: 'empty big', text: none })]));
+    t.scrollTop = atBottom ? t.scrollHeight : older ? t.scrollHeight - t.clientHeight - below : top;
   }
-  function lastText(k) { const l = chat.s.convos.get(k); return l?.length ? l.at(-1).text.slice(0, 40) : ''; }
-  function bubble(m) {
+  function bubble(m, old) {
     const ex = m.mine ? explain(m) : null, v = m.mine ? verifyInfo(m) : null;
     const inTeam = !!chat.s.teamName && chat.s.active?.[0] === 'c' && chat.s.channels.some((c) => chat.key.ch(c.idx) === chat.s.active && c.name === chat.s.teamName);
-    return h('div', { class: `msg${m.mine ? ' mine' : ''}` },
+    return h('div', { class: `msg${m.mine ? ' mine' : ''}${old ? ' seen' : ''}` },
       !m.mine ? h('div', { class: 'msg-from', text: m.from }) : null,
       h('div', { class: 'msg-b', text: inTeam ? chqLine(m.text) : m.text }),
       h('div', { class: 'msg-meta' },
@@ -639,18 +802,19 @@ export function chatView(root, { drawer, compact = false }) {
     const ex = explain(m);
     const steps = [['Sent to companion', m.stage !== 'sending' && m.stage !== 'failed'], ['Heard on the air', !!m.hash], ['Repeated by others', m.repeats.length > 0], ['Receipt', m.stage === 'delivered']];
     if (m.kind === 'ch') steps.pop();
-    const v = verifyInfo(m);
-    if (v.on) steps.push([`Verified: ${v.need}+ ${v.where} observer${v.need === 1 ? '' : 's'} heard it`, v.ok]);
-    drawer(`Message Detective`, h('div', null,
+    const v = verifyInfo(m), past = m.stage === 'past';
+    if (past) steps.length = 0;                 // from history: what happened on the air isn't known
+    if (v.on && !past) steps.push([`Verified: ${v.need}+ ${v.where} observer${v.need === 1 ? '' : 's'} heard it`, v.ok]);
+    drawer(`Message Detective`, h('div', { class: 'stack' },
       h('div', { class: `verdict t-${ex.tone}` }, h('b', { text: ex.title }), h('p', { text: ex.text })),
       h('blockquote', { class: 'quote', text: m.text }),
-      h('ol', { class: 'steps' }, steps.map(([l, ok]) => h('li', { class: ok ? 'ok' : '' }, h('i'), h('span', { text: l })))),
+      past ? null : h('ol', { class: 'steps' }, steps.map(([l, ok]) => h('li', { class: ok ? 'ok' : '' }, h('i'), h('span', { text: l })))),
       h('dl', { class: 'kv' },
-        kv('Sent', clock(m.t)), kv('Kind', m.kind === 'ch' ? 'Channel' : 'Direct message'),
-        kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
+        kv('Sent', `${today(m.t) ? '' : `${date(m.t)}, `}${clock(m.t)}`), kv('Kind', m.kind === 'ch' ? 'Channel' : 'Direct message'),
+        past ? null : [kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
         kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—'),
-        v.on && v.feedOn ? kv('Observers heard it', `${v.n} (Verified at ${v.need})`) : null),
-      v.on && !v.feedOn ? h('p', { class: 'fine', text: 'To verify messages, turn on Hoptics Network (Network page, CoreScope feed such as SacMesh).' }) : null,
+        v.on && v.feedOn ? kv('Observers heard it', `${v.n} (Verified at ${v.need})`) : null]),
+      v.on && !v.feedOn && !past ? h('p', { class: 'fine', text: 'To verify messages, turn on Hoptics Network (Network page, CoreScope feed such as SacMesh).' }) : null,
       v.on && v.feedOn && !v.ok && m.hash ? h('p', { class: 'fine', text: `Not verified yet. Observer reports can take a few seconds to arrive; Scope keeps checking for 15 minutes. Your own boards don't count.` }) : null,
       m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,
       (m.stage === 'unconfirmed' || m.stage === 'failed') ? retryRow(m) : null));
@@ -701,5 +865,5 @@ export function chatView(root, { drawer, compact = false }) {
   }
   const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];
   render();
-  return () => { unsub(); unquick(); cancelAnimationFrame(frame); };
+  return () => { unsub(); unwatch(); unquick(); cancelAnimationFrame(frame); };
 }
