@@ -775,6 +775,7 @@ function applyPrefs() {
 // unread counts on the Chat menu item, and an optional chime
 function paintBadges() {
   const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
+  document.title = `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;
   const a = nav.querySelector('.nav-i[data-id="chat"]');
   if (!a) return;
   let b = a.querySelector('.badge');
