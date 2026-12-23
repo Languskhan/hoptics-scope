@@ -59,7 +59,7 @@ export const chat = (() => {
   const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), hist: '', watching: 0 };
   // Each companion keeps its own conversations: channel 0 on one is not channel 0 on another.
   const stores = new Map();
-  const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: false }); return stores.get(name); };
+  const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: null }); return stores.get(name); };
   let conn = null;
   const key = { ch: (i) => `c:${i}`, dm: (pk) => `d:${pk}` };
 
@@ -142,7 +142,7 @@ export const chat = (() => {
   async function loadHistory(link, name) {
     const st = store(name);
     const me = s.self?.publicKey ? hex(s.self.publicKey) : String(s.companions.find((c) => c.companion_name === name)?.public_key || '').replace(/^0x/, '').toLowerCase();
-    if (st.loading || !/^[0-9a-f]{64}$/.test(me)) return;
+    if (st.loading === link || !/^[0-9a-f]{64}$/.test(me)) return;
     const here = () => conn === link;
     const show = (v) => { if (here()) { s.hist = v; bus.emit('change'); } };
     const page = async (since, limit) => {
@@ -151,7 +151,7 @@ export const chat = (() => {
       if (!here()) throw new Error('link changed');   // never file one companion's messages under another
       return rows.filter((x) => x && Number.isSafeInteger(x.id) && x.id > since);
     };
-    st.loading = true; show('loading');
+    st.loading = link; show('loading');   // a load left over from an earlier link stops by itself at its next page
     try {
       if (st.top == null) {
         // Pages only run oldest to newest, so find the newest id first: double the step, then halve the gap.
@@ -173,7 +173,7 @@ export const chat = (() => {
         await new Promise((res) => setTimeout(res, 100));   // the Pi has a radio to run
       }
       show('on');
-    } catch { show('off'); } finally { st.loading = false; }
+    } catch { show('off'); } finally { if (st.loading === link) st.loading = null; }
   }
   function merge(st, me, rows) {
     const touched = new Set();

@@ -100,6 +100,12 @@ await link('compA'); await link('compB'); release(); gate = null;
 await new Promise((r) => setTimeout(r, 50));
 assert.equal(dmList(s).length, 0, 'compB stays clean');
 
+// released and connected again while a page is still on its way: the new link loads the rest
+gate = new Promise((r) => { release = r; }); rows.push(dm(12716, bob, '', 'after a quick reconnect'));
+await link('compA'); await link('compA'); release(); gate = null;
+await wait(() => s.hist === 'on');
+assert.equal(texts(chat.key.dm(bob)).filter((t) => t === 'after a quick reconnect').length, 1);
+
 // 6. no history on this openHop: chat still works
 status = 404;
 await link('compA'); await wait(() => s.hist === 'off');
