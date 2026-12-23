@@ -618,7 +618,7 @@ views.system = (root) => {
       h('dl', { class: 'kv cols' }, [['Kernel', hw.system?.kernel], ['System uptime', dur(hw.system?.uptime)], ['Load (1/5/15 min)', hw.cpu?.load_avg ? Object.values(hw.cpu.load_avg).map((x) => num(x, 2)).join(' · ') : '—'], ['Network sent', bytes(hw.network?.bytes_sent)], ['Network received', bytes(hw.network?.bytes_recv)], ['CPU clock', hw.cpu?.frequency ? `${num(hw.cpu.frequency)} MHz` : '—']].map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v ?? '—' })]))),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Companions' })), comps),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Scope security' }), icon('shield')),
-      h('ul', { class: 'checks' }, ['Its service on the Pi opens no network port', 'The page loads nothing from the internet unless you turn on the street map (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'MeshCore chat stays in this browser session; Meshtastic keeps its last 200 messages on the Pi'].map((t) => h('li', { text: t }))))));
+      h('ul', { class: 'checks' }, ['Its service on the Pi opens no network port', 'The page loads nothing from the internet unless you turn on the street map (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'MeshCore history is read from openHop and never copied; Meshtastic keeps its last 200 messages on the Pi'].map((t) => h('li', { text: t }))))));
   // openHop's is_running is never set for its companions (the bridge is never start()ed), so it can't show health.
   // Green means Scope's Chat is linked to that companion right now; offline_queue_size is the queue's capacity, not a count.
   const linked = (c) => chat.s.status === 'online' && chat.s.name === c.companion_name;
@@ -869,7 +869,8 @@ async function boot() {
   service.start();
   chat.on('change', paintBadges); mt.on('change', paintBadges); chq.on('change', paintBadges);
   chq.load();                                           // team traffic is read from the feed on every page
-  chat.on('incoming', (m) => { if (!(chq.s.chan >= 0 && m.k === chat.key.ch(chq.s.chan) && chqParse(m.text))) chime(m.k?.startsWith('d:')); });   // team status lines: no chime mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
+  chat.on('incoming', (m) => { if (!(chq.s.chan >= 0 && m.k === chat.key.ch(chq.s.chan) && chqParse(m.text))) chime(m.k?.startsWith('d:')); });   // team status lines: no chime
+  mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
   api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
   try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }

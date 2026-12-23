@@ -75,7 +75,7 @@ export const chat = (() => {
   const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), hist: '', watching: 0, teamName: '' };
   // Each companion keeps its own conversations: channel 0 on one is not channel 0 on another.
   const stores = new Map();
-  const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: false }); return stores.get(name); };
+  const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: null }); return stores.get(name); };
   let conn = null;
   const key = { ch: (i) => `c:${i}`, dm: (pk) => `d:${pk}` };
 
@@ -158,7 +158,7 @@ export const chat = (() => {
   async function loadHistory(link, name) {
     const st = store(name);
     const me = s.self?.publicKey ? hex(s.self.publicKey) : String(s.companions.find((c) => c.companion_name === name)?.public_key || '').replace(/^0x/, '').toLowerCase();
-    if (st.loading || !/^[0-9a-f]{64}$/.test(me)) return;
+    if (st.loading === link || !/^[0-9a-f]{64}$/.test(me)) return;
     const here = () => conn === link;
     const show = (v) => { if (here()) { s.hist = v; bus.emit('change'); } };
     const page = async (since, limit) => {
@@ -167,7 +167,7 @@ export const chat = (() => {
       if (!here()) throw new Error('link changed');   // never file one companion's messages under another
       return rows.filter((x) => x && Number.isSafeInteger(x.id) && x.id > since);
     };
-    st.loading = true; show('loading');
+    st.loading = link; show('loading');   // a load left over from an earlier link stops by itself at its next page
     try {
       if (st.top == null) {
         // Pages only run oldest to newest, so find the newest id first: double the step, then halve the gap.
@@ -189,15 +189,22 @@ export const chat = (() => {
         await new Promise((res) => setTimeout(res, 100));   // the Pi has a radio to run
       }
       show('on');
-    } catch { show('off'); } finally { st.loading = false; }
+    } catch { show('off'); } finally { if (st.loading === link) st.loading = null; }
+  }
+  // openHop files channel messages by slot number. When the team channel takes or leaves a slot, what was said there
+  // before belongs to another channel, so it isn't shown under the new one.
+  const slot = (idx) => `${s.name}|${idx}`;
+  function newSlot(idx) {
+    prefs.set('chatFrom', { ...prefs.get('chatFrom'), [slot(idx)]: Date.now() / 1000 });
+    s.convos.delete(key.ch(idx)); s.unread.delete(key.ch(idx));
   }
   function merge(st, me, rows) {
-    const touched = new Set();
+    const touched = new Set(), from = prefs.get('chatFrom') || {};
     for (const x of rows) {
       if (x.txt_type === 1 || x.txt_type === 3 || x.channel_data_type || typeof x.text !== 'string' || !x.text || !Number.isFinite(x.timestamp) || !Number.isFinite(x.created_at)) continue;
       const sender = String(x.sender_key || '').toLowerCase(), mine = sender === me;
       const other = String((mine ? x.recipient_key : sender) || '').toLowerCase();
-      if (x.is_channel ? !Number.isInteger(x.channel_idx) : !/^[0-9a-f]{12,64}$/.test(other)) continue;
+      if (x.is_channel ? !Number.isInteger(x.channel_idx) || x.created_at < (from[slot(x.channel_idx)] || 0) : !/^[0-9a-f]{12,64}$/.test(other)) continue;
       const k = x.is_channel ? key.ch(x.channel_idx) : dmKey(other, st), list = convo(k, st), raw = x.text.slice(0, 400);
       const said = mine ? { from: s.self?.name || 'Me', text: raw } : x.is_channel ? named(raw) : { from: s.contacts.find((c) => key.dm(c.pk) === k)?.name || other.slice(0, 8), text: raw };
       // the same message seen live: keep that one, it knows more (receipt, repeats)
@@ -492,6 +499,7 @@ export const chat = (() => {
     const again = await reloadChannels(link);
     const ok = again.find((x) => x.channelIdx === free.channelIdx && x.name === name && sameBytes(Uint8Array.from(x.secret || []), key16));
     if (!ok) throw new Error('The companion did not keep the team channel.');
+    newSlot(free.channelIdx);
     return free.channelIdx;
   }
   // remove the team's channel (only a slot with this exact name and key)
@@ -505,6 +513,7 @@ export const chat = (() => {
       await timed(link, link.setChannel(idx, '', zero), "The companion didn't confirm removing the team channel.");
     } catch (e) { if (link) link.chanWrite = null; throw new Error((e && e.message) || 'The companion refused to remove the team channel.'); }
     finally { turn(); }
+    newSlot(idx);
     await reloadChannels(link);
     if (s.active === key.ch(idx)) s.active = s.channels.length ? key.ch(s.channels[0].idx) : null;
     return true;
@@ -756,7 +765,7 @@ export function chatView(root, { drawer, compact = false }) {
     const contact = (c) => ({ k: chat.key.dm(c.pk), name: c.name, sub: `${routeText(c.outPathLen)}${same.get(c.name) > 1 ? ` · ${c.pk.slice(0, 6)}` : ''}`, n: n(chat.key.dm(c.pk)) });
     return {
       dm: dmList(s).map((x) => ({ k: x.k, name: x.name, sub: line(x.last) || 'New conversation', when: x.last ? stamp(x.at) : '', n: n(x.k) })),
-      ch: s.channels.map((c) => { const k = chat.key.ch(c.idx), m = s.convos.get(k)?.at(-1); return { k, name: c.name, sub: m ? `${m.mine ? 'You' : m.from}: ${m.text.slice(0, 60)}` : '', when: m ? stamp(m.at ?? m.t) : '', n: n(k) }; }),
+      ch: s.channels.map((c) => { const k = chat.key.ch(c.idx), m = s.convos.get(k)?.at(-1); return { k, name: c.name, sub: m ? `${m.mine ? 'You' : m.from}: ${(c.name === s.teamName ? chqLine(m.text) : m.text).slice(0, 60)}` : '', when: m ? stamp(m.at ?? m.t) : '', n: n(k) }; }),
       people: s.contacts.filter((c) => c.type === 1).map(contact),
       infra: s.contacts.filter((c) => c.type !== 1).map(contact),
     };
