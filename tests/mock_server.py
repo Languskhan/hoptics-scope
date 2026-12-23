@@ -22,7 +22,7 @@ API = {
 }
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import hoptics_scope_net as hn
-NETCFG = hn.net_config({"net_source": "corescope", "net_mine": ["A1B2C3D4E5F6", "0BADC0FFEE00"], "mqtt_pass": "x"})
+NETCFG = hn.net_config({"net_source": "corescope", "net_url": "wss://scope.sacmesh.org/ws", "net_mine": ["A1B2C3D4E5F6", "0BADC0FFEE00"], "mqtt_pass": "x"})
 _col = hn.Collector(NETCFG["net_mine"]); _col.status("live")
 NETCFG["net_regions"] = ["SMF", "SCK"]
 _col.set_directory({"A1B2C3D4E5F6": {"region": "SMF", "name": ""}, "C0FFEE123456": {"region": "SMF", "name": ""}, "D00D00D00D00": {"region": "SMF", "name": ""}, "1234567890AB": {"region": "SCK", "name": ""}, "FACEFACE0001": {"region": "SMF", "name": ""}, "BEEF00112233": {"region": "SMF", "name": ""}, "AAAA00000001": {"region": "SFO", "name": ""}, "AAAA00000002": {"region": "STS", "name": ""}, "AAAA00000003": {"region": "RNO", "name": ""}, "AAAA00000004": {"region": "LAX", "name": ""}},

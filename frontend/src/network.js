@@ -79,7 +79,7 @@ export function networkView(root, { drawer, home }) {
     const st = netState.snap?.settings || {};
     const f = (k, v, attrs = {}) => h('input', { class: 'search', name: k, value: v ?? '', autocomplete: 'off', ...attrs });
     let src = st.net_source || 'off';
-    const url = f('url', st.net_url || 'wss://scope.sacmesh.org/ws', { 'aria-label': 'Feed address', maxlength: 200 });
+    const url = f('url', st.net_url || '', { 'aria-label': 'Feed address', placeholder: "wss:// address of your region's CoreScope", maxlength: 200 });
     const host = f('host', st.mqtt_host, { 'aria-label': 'Broker address', maxlength: 120 });
     const port = f('port', st.mqtt_port ?? 8883, { inputmode: 'numeric', 'aria-label': 'Port', maxlength: 5 });
     const path = f('path', st.mqtt_path || '/mqtt', { 'aria-label': 'WebSocket path', maxlength: 80 });
@@ -112,7 +112,7 @@ export function networkView(root, { drawer, home }) {
     const save = async () => {
       const patch = { net_source: src };
       if (src === 'corescope') {
-        if (!/^wss?:\/\/[\w.-]+(:\d{1,5})?(\/[\w./~-]*)?$/i.test(url.value.trim())) { msg.textContent = 'Enter a wss:// address, like wss://scope.sacmesh.org/ws'; return; }
+        if (!/^wss?:\/\/[\w.-]+(:\d{1,5})?(\/[\w./~-]*)?$/i.test(url.value.trim())) { msg.textContent = "Enter your region's CoreScope address, like wss://scope.example.org/ws"; return; }
         patch.net_url = url.value.trim();
         if (/scope\.sacmesh\.org/i.test(patch.net_url) && !(st.net_regions || []).length) patch.net_regions = ['SMF'];
       }
