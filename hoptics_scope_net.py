@@ -49,7 +49,7 @@ TYPES = {0: "req", 1: "resp", 2: "dm", 3: "ack", 4: "advert", 5: "grp", 6: "gdat
 
 NET_DEFAULTS = {
     "net_source": "off",                      # off | corescope | mqtt
-    "net_url": "wss://scope.sacmesh.org/ws",
+    "net_url": "",                            # CoreScope live feed; none until the owner sets it
     "mqtt_host": "", "mqtt_port": 8883, "mqtt_transport": "tls",  # tls | tcp | wss
     "mqtt_path": "/mqtt", "mqtt_user": "", "mqtt_pass": "", "mqtt_topic": "meshcore/+/+/packets",
     "net_mine": [],
@@ -694,6 +694,8 @@ class Network(threading.Thread):
         budget = [time.monotonic(), float(MAX_BURST)]
         src = self.cfg["net_source"]
         if src == "corescope":
+            if not self.cfg["net_url"]:
+                raise NetError("no CoreScope address set: enter your region's under Network, Source")
             self._directory()
             self.conn = ws = WebSocket(self.cfg["net_url"], ua=self.ua)
             ws.sock.settimeout(180)               # a busy region is never this quiet: treat it as a dead link

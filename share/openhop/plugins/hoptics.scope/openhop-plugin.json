@@ -23,7 +23,7 @@
       "poll_minutes": 5,
       "channel": "#alert",
       "net_source": "off",
-      "net_url": "wss://scope.sacmesh.org/ws",
+      "net_url": "",
       "mqtt_host": "",
       "mqtt_port": 8883,
       "mqtt_transport": "tls",

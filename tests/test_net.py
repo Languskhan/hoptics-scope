@@ -42,11 +42,16 @@ for bad in ({"raw_hex": "zz"}, {"raw_hex": "1" * 9999}, {"raw_hex": raw.hex()}, 
 # ---- settings validation
 c = n.net_config({"net_source": "evil", "net_url": "javascript:alert(1)", "mqtt_host": "a b;rm", "mqtt_port": 99999, "mqtt_transport": "udp",
                   "mqtt_path": "x", "mqtt_topic": "a/#/b", "net_mine": ["zz", "a1b2c3d4e5f60011", 5] * 40, "mqtt_pass": "secret"})
-assert c["net_source"] == "off" and c["net_url"] == "wss://scope.sacmesh.org/ws" and c["mqtt_host"] == "" and c["mqtt_port"] == 8883, c
+assert c["net_source"] == "off" and c["net_url"] == "" and c["mqtt_host"] == "" and c["mqtt_port"] == 8883, c
 assert c["mqtt_transport"] == "tls" and c["mqtt_path"] == "/mqtt" and c["mqtt_topic"] == "meshcore/+/+/packets" and c["net_mine"] == ["A1B2C3D4E5F6"], c
 assert "mqtt_pass" not in n.public_view(c) and n.public_view(c)["mqtt_pass_set"]
 assert n.net_config({"net_url": "scope.sacmesh.org"})["net_url"] == "wss://scope.sacmesh.org/ws"
-assert n.net_config({"net_url": "wss://user:pw@h/ws"})["net_url"] == "wss://scope.sacmesh.org/ws"
+assert n.net_config({"net_url": "wss://user:pw@h/ws"})["net_url"] == "" and n.net_config({})["net_url"] == ""   # no default server
+_w = n.Network(n.net_config({"net_source": "corescope"}), "test")          # on without an address: says so, contacts nothing
+try:
+    _w._directory = lambda: (_ for _ in ()).throw(AssertionError("contacted a server")); _w._run_once(); raise AssertionError("ran without an address")
+except n.NetError as e:
+    assert "no CoreScope address" in str(e), e
 
 # ---- the RFC 6455 handshake example (the fake server below must not be the only check)
 assert n.accept_for('dGhlIHNhbXBsZSBub25jZQ==') == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
