@@ -362,8 +362,8 @@ button { cursor: pointer; }
 .abanner { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(420px, calc(100vw - 40px)); padding: 16px; border-radius: 18px; background: rgba(17,24,36,.92); border: 1px solid rgba(255,184,77,.5); box-shadow: 0 24px 60px -20px rgba(0,0,0,.8), 0 0 30px -10px rgba(255,184,77,.5); color: var(--warn); animation: rise .4s var(--ease); backdrop-filter: blur(16px); }
 .stack { display: flex; flex-direction: column; gap: 18px; } .stack > * { margin-top: 0; margin-bottom: 0; }
 .abanner[hidden] { display: none; }
-/* on Chat, keep clear of the message box */
-@media (min-width: 761px) { body:has(.v-chat) .abanner { bottom: 126px; } }
+/* keep clear of the message box */
+@media (min-width: 761px) { body:has(.v-chat .composer) .abanner { bottom: 148px; } }
 .ab-t { display: flex; justify-content: space-between; align-items: center; } .ab-t b { font-variant-numeric: tabular-nums; }
 .ab-m { color: var(--ink); margin: 10px 0 4px; font-size: 14px; }
 .abanner .row.gap { margin-top: 10px; }
