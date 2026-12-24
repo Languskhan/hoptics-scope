@@ -48,6 +48,7 @@ export const typingIn = (el) => { const a = document.activeElement; return !!(a 
 // Inline icon set (stroke icons, 24px grid). Paths are constants we own.
 const ICONS = {
   deck: 'M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z',
+  chasqui: 'M9 7m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M3 21v-1a6 6 0 0 1 12 0v1M16 3.5a3 3 0 0 1 0 7M21 21v-1a6 6 0 0 0-4-5.6',
   live: 'M3 12h4l3-8 4 16 3-8h4',
   nodes: 'M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 5l4.5 4.5M19 5l-4.5 4.5M5 19l4.5-4.5M19 19l-4.5-4.5',
   chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z',

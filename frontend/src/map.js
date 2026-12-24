@@ -17,18 +17,22 @@ function chirpD(len, amp, n = 3, steps = 90) {
   return d;
 }
 
-export function dopplerMap({ me, nodes, radio, onNode }) {
+// Optional, for the Chasqui page: a node can carry `tone` (its colour instead of the SNR's), `cls` (extra classes) and
+// `always` (label at every zoom); `marks` are team markers ({ lat, lon, kind, label }); `onMap(lat, lon)` is called on
+// a tap on the map itself (not a drag, not a node); `onMark(mark)` on a tap on a marker.
+export function dopplerMap({ me, nodes, radio, onNode, marks = [], onMap = null, onMark = null, chip: showChip = true }) {
   const wrap = h('div', { class: 'dmap' });
   const tiles = h('div', { class: 'dmap-tiles' });
   const sweep = h('div', { class: 'dmap-sweep', 'aria-hidden': 'true', style: { animationDelay: `${-(Date.now() % 6000) / 1000}s` } });
   const svg = h('svg', { class: 'dmap-svg', role: 'img', 'aria-label': 'Map of nodes and live packets' });
-  const gNodes = h('g'), gFx = h('g');
-  svg.append(gNodes, gFx);
+  const gNodes = h('g'), gFx = h('g'), gMarks = h('g');
+  svg.append(gMarks, gNodes, gFx);
   const attrib = h('div', { class: 'dmap-attr', text: '© OpenStreetMap contributors' });
   const btn = (label, aria, fn) => h('button', { class: 'dmap-btn', type: 'button', 'aria-label': aria, onclick: fn, text: label });
   const ctl = h('div', { class: 'dmap-ctl' }, btn('+', 'Zoom in', () => zoomAt(1, null)), btn('−', 'Zoom out', () => zoomAt(-1, null)), btn('FIT', 'Fit all nodes', fit));
   const chip = h('div', { class: 'dmap-chip' });
-  wrap.append(tiles, sweep, svg, ctl, chip);
+  wrap.append(tiles, sweep, svg, ctl);
+  if (showChip) wrap.append(chip);
   const useTiles = prefs.get('tiles') === true;
   if (useTiles) wrap.append(attrib); else wrap.classList.add('grid');
 
@@ -55,15 +59,33 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     for (const n of located) {
       const [x, y] = P(n.lat, n.lon);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-      const lq = linkQuality(n.snr);
-      gNodes.append(h('g', { class: `dm-node t-${lq.tone}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
+      const tone = n.tone || linkQuality(n.snr).tone;
+      gNodes.append(h('g', { class: `dm-node t-${tone}${n.cls ? ` ${n.cls}` : ''}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
         n.zero ? h('circle', { cx: x, cy: y, r: 10, class: 'dm-halo' }) : null,
         n.mt ? h('polygon', { points: `${x},${y - 6} ${x + 5.5},${y + 4} ${x - 5.5},${y + 4}`, class: 'dm-dot dm-mt' })
           : n.repeater ? h('rect', { x: x - 5, y: y - 5, width: 10, height: 10, rx: 2.5, class: 'dm-dot', transform: `rotate(45 ${x} ${y})` }) : h('circle', { cx: x, cy: y, r: 4, class: 'dm-dot' }),
-        z >= 12 ? h('text', { x: x + 9, y: y + 4, class: 'dm-lab', text: n.name }) : null,
+        z >= 12 || n.always ? h('text', { x: x + 9, y: y + 4, class: 'dm-lab', text: n.name }) : null,
         h('title', { text: `${n.name} · ${n.snr ?? '?'} dB` })));
     }
     gNodes.append(h('circle', { cx: mx, cy: my, r: 6, class: 'dm-me' }), h('circle', { cx: mx, cy: my, r: 13, class: 'dm-me-ring' }));
+    clear(gMarks);
+    for (const m of marks) {
+      if (!okCoord(m)) continue;
+      const [x, y] = P(m.lat, m.lon);
+      if (x < -40 || y < -40 || x > W + 40 || y > H + 40) continue;
+      const letter = String(m.kind || '?')[0];
+      gMarks.append(h('g', { class: `dm-mark k-${String(m.kind).toLowerCase()}`, tabindex: onMark ? 0 : null, onclick: onMark ? () => onMark(m) : null, onkeydown: onMark ? (e) => { if (e.key === 'Enter') onMark(m); } : null },
+        h('rect', { x: x - 8, y: y - 8, width: 16, height: 16, rx: 3, class: 'dm-mark-b' }),
+        h('text', { x, y: y + 4, class: 'dm-mark-t', 'text-anchor': 'middle', text: letter }),
+        m.label ? h('text', { x: x + 12, y: y + 4, class: 'dm-lab', text: m.label }) : null,
+        h('title', { text: `${m.kind}${m.label ? `: ${m.label}` : ''}` })));
+    }
+  }
+  // screen point -> lat/lon (the inverse of wx/wy)
+  function at(px, py) {
+    const n = TILE * 2 ** z, X = cx - W / 2 + px, Y = cy - H / 2 + py;
+    const lon = (X / n) * 360 - 180, lat = (Math.atan(Math.sinh(Math.PI - (2 * Math.PI * Y) / n)) * 180) / Math.PI;
+    return [lat, lon];
   }
   const tileCache = new Map();
   function drawTiles() {
@@ -89,7 +111,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   }
   function zoomAt(d, ev) { const r = wrap.getBoundingClientRect(); setZoom(z + d, ev ? ev.clientX - r.left : null, ev ? ev.clientY - r.top : null); }
   function fit() {
-    const pts = [[me.lat, me.lon], ...near.map((n) => [n.lat, n.lon])];
+    const pts = [[me.lat, me.lon], ...near.map((n) => [n.lat, n.lon]), ...marks.filter((m) => okCoord(m) && geo(me.lat, me.lon, m.lat, m.lon).km < 400).map((m) => [m.lat, m.lon])];
     const lats = pts.map((p) => p[0]), lons = pts.map((p) => p[1]);
     const mid = [(Math.min(...lats) + Math.max(...lats)) / 2, (Math.min(...lons) + Math.max(...lons)) / 2];
     let nz = 15;
@@ -100,7 +122,8 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   // pan / pinch / wheel
   const pts = new Map(); let pinch0 = 0;
   wrap.addEventListener('wheel', (e) => { e.preventDefault(); zoomAt(e.deltaY < 0 ? 0.5 : -0.5, e); }, { passive: false });
-  wrap.addEventListener('pointerdown', (e) => { if (e.target.closest('.dmap-ctl, .dm-node')) return; wrap.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); });
+  let downAt = null;
+  wrap.addEventListener('pointerdown', (e) => { if (e.target.closest('.dmap-ctl, .dm-node, .dm-mark')) return; wrap.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); downAt = pts.size === 1 ? [e.clientX, e.clientY] : null; });
   wrap.addEventListener('pointermove', (e) => {
     if (!pts.has(e.pointerId)) return;
     const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
@@ -112,7 +135,12 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     }
   });
   const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch0 = 0; };
-  wrap.addEventListener('pointerup', up); wrap.addEventListener('pointercancel', up);
+  wrap.addEventListener('pointerup', (e) => {
+    const tap = onMap && downAt && pts.size === 1 && Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) < 6;
+    up(e); downAt = null;
+    if (tap) { const r = wrap.getBoundingClientRect(); onMap(...at(e.clientX - r.left, e.clientY - r.top)); }
+  });
+  wrap.addEventListener('pointercancel', (e) => { up(e); downAt = null; });
 
   // ---------- live packets ----------
   let guessed = false;
@@ -171,5 +199,9 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   const ro = new ResizeObserver(() => draw());
   requestAnimationFrame(() => { ro.observe(wrap); fit(); raf = requestAnimationFrame(tick); });
   wrap.destroy = () => { unsub(); ro.disconnect(); cancelAnimationFrame(raf); };
+  wrap.redraw = () => draw();
+  wrap.update = (next) => { if (next.nodes) { located.length = 0; located.push(...next.nodes.filter(okCoord)); near.length = 0; near.push(...located.filter((n) => geo(me.lat, me.lon, n.lat, n.lon).km < 400)); } if (next.marks) { marks = next.marks; } draw(); };
+  wrap.fit = () => fit();
+  wrap.centerOn = (lat, lon) => { cx = wx(lon, z); cy = wy(lat, z); if (z < 13) { z = 13; cx = wx(lon, z); cy = wy(lat, z); } draw(); };
   return wrap;
 }

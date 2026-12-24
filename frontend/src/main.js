@@ -5,9 +5,12 @@ import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
 import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
+import { chq } from './chasqui.js';
+import { parse as chqParse } from './chq_fmt.js';
+import { chasquiView } from './chasqui_view.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['chasqui', 'Chasqui'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -572,6 +575,8 @@ function nodeDrawer(n) {
 
 
 // ---------- chat: MeshCore and Meshtastic, side by side or one at a time ----------
+views.chasqui = (root) => chasquiView(root, { drawer, closeDrawer, toast, go, home: () => state.stats?.config?.repeater, radio: () => state.stats?.config?.radio });
+
 views.chat = (root) => {
   const layouts = [['both', 'Both'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']];
   let lay = prefs.get('chatLayout') || 'both';
@@ -737,6 +742,31 @@ views.alerts = (root) => {
   return () => clearInterval(t);
 };
 
+// Chasqui NEED HELP: an alarm tone and a red banner on any page (on the Chasqui page itself the page shows it), and a
+// badge on the Chasqui menu item until someone acknowledges it there. The tone plays whatever the chat sound setting.
+const helpBanner = h('div', { class: 'abanner help', role: 'alert', hidden: true });
+function alarm() {
+  if (!audio) return;
+  try {
+    const t0 = audio.currentTime;
+    for (let i = 0; i < 3; i++) {
+      const t = t0 + i * 0.32, o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'square'; o.frequency.setValueAtTime(i % 2 ? 660 : 990, t);
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.09, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+      o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.28);
+    }
+  } catch { /* audio not available */ }
+}
+chq.on('help', (x) => {
+  alarm(); paintBadges();
+  if (current === 'chasqui') return;
+  clear(helpBanner).append(h('div', { class: 'ab-t' }, h('span', { class: 'tag', text: 'Chasqui · NEED HELP' })),
+    h('div', { class: 'ab-m' }, h('b', { text: x.name }), x.note ? `: ${x.note}` : ''),
+    h('div', { class: 'row gap' }, h('button', { class: 'btn sm', type: 'button', onclick: () => { helpBanner.hidden = true; go('chasqui'); }, text: 'Open Chasqui' }),
+      h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { helpBanner.hidden = true; }, text: 'Close' })));
+  helpBanner.hidden = false;
+});
+
 // pop-up for new alerts on any page: ready to send for 45 s, never sent automatically
 const banner = h('div', { class: 'abanner', hidden: true });
 let bannerTimer = 0;
@@ -774,8 +804,10 @@ function applyPrefs() {
 }
 // unread counts on the Chat menu item, and an optional chime
 function paintBadges() {
+  const ch = nav.querySelector('.nav-i[data-id="chasqui"]'), help = chq.s.on && chq.s.helpN > chq.s.helpAck ? chq.s.runners.filter((r) => r.help && !r.me).length : 0;
+  if (ch) { let hb = ch.querySelector('.badge'); if (!help) hb?.remove(); else { if (!hb) { hb = h('span', { class: 'badge bad' }); ch.append(hb); } hb.textContent = String(help); } }
   const n = [...chat.s.unread.values()].reduce((a, b) => a + b, 0) + [...mt.unread.values()].reduce((a, b) => a + b, 0);
-  document.title = `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;
+  document.title = help ? `(${help}) NEED HELP · Hoptics Scope` : `${n ? `(${n > 99 ? '99+' : n}) ` : ''}Hoptics Scope`;   // seen on a background tab too; a call for help comes before unread chat
   const a = nav.querySelector('.nav-i[data-id="chat"]');
   if (!a) return;
   let b = a.querySelector('.badge');
@@ -784,7 +816,7 @@ function paintBadges() {
   b.textContent = n > 99 ? '99+' : String(n);
 }
 let audio = null;
-addEventListener('pointerdown', () => { if (!audio) { try { audio = new AudioContext(); } catch { audio = false; } } }, { once: true });
+addEventListener('pointerdown', () => { if (!audio) { try { audio = new AudioContext(); document.documentElement.classList.add('snd'); } catch { audio = false; } } }, { once: true });
 function chime(dm) {
   const want = prefs.get('sound') || 'off';
   if (want === 'off' || (want === 'dm' && !dm) || !audio || document.hidden === false && current === 'chat') return;
@@ -806,6 +838,7 @@ function render() {
   const root = h('div', { class: `view v-${current}` });
   main.append(root);
   if (current === 'chat') { chat.s.active && chat.s.unread.delete(chat.s.active); }
+  if (current === 'chasqui') helpBanner.hidden = true;
   cleanup = current === 'network' ? networkView(root, { drawer, home: () => state.stats?.config?.repeater }) : views[current](root) || null;
   paintBadges();
 }
@@ -830,15 +863,18 @@ async function boot() {
       h('aside', { class: 'side' }, h('a', { class: 'brand', href: '#/deck' }, reticle(34), h('div', null, h('b', { text: 'Hoptics' }), h('span', { text: 'SCOPE' }))), nav,
         h('div', { class: 'side-f' }, h('a', { class: 'side-link', href: '/', text: '← openHop dashboard' }))),
       h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), restartNote, main)),
-    drawerEl, banner, toastEl, h('button', { class: 'kiosk-x', type: 'button', 'aria-label': 'Leave wall display', onclick: leaveKiosk }, icon('close', 18)));
+    drawerEl, banner, helpBanner, toastEl, h('button', { class: 'kiosk-x', type: 'button', 'aria-label': 'Leave wall display', onclick: leaveKiosk }, icon('close', 18)));
   feed.on('status', setLive);
   service.on('change', checkRestart);
   service.start();
-  chat.on('change', paintBadges); mt.on('change', paintBadges);
-  chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
+  chat.on('change', paintBadges); mt.on('change', paintBadges); chq.on('change', paintBadges);
+  chq.load();                                           // team traffic is read from the feed on every page
+  chat.on('incoming', (m) => { if (!(chq.s.chan >= 0 && m.k === chat.key.ch(chq.s.chan) && chqParse(m.text))) chime(m.k?.startsWith('d:')); });   // team status lines: no chime
+  mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
   api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
   try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
+  { const rp = state.stats?.config?.repeater; if (rp?.latitude && rp?.longitude) chq.setHome(rp.latitude, rp.longitude); }
   feed.seed(); feed.connect(); startSessionRefresh();
   const tickDeck = () => setTimeout(() => loadCore().then(() => { if (current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') deckRefresh?.(); }).catch(() => {}).finally(tickDeck), (Number(prefs.get('refresh')) || 30) * 1000);
   tickDeck();

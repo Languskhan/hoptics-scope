@@ -110,5 +110,19 @@ assert.equal(texts(chat.key.dm(bob)).filter((t) => t === 'after a quick reconnec
 status = 404;
 await link('compA'); await wait(() => s.hist === 'off');
 assert.equal(s.status, 'online'); assert.ok(texts(chat.key.dm(bob)).includes('hi from bob'));
+// 7. the team channel takes a slot another channel used before: that channel's old messages aren't shown as the team's
+status = 200;
+const slots = [{ channelIdx: 0, name: 'Public' }, { channelIdx: 1, name: '' }], teamKey16 = new Uint8Array(16).fill(7);
+Conn.prototype.getChannels = async () => slots.map((x) => ({ ...x }));
+Conn.prototype.setChannel = async (i, name, secret) => { slots[i] = { channelIdx: i, name, secret }; };
+rows.push(row(12720, { channel_idx: 1, text: 'Zed: old channel talk' }));
+chat.disconnect(); await link('compA'); await wait(() => s.hist === 'on');
+assert.equal(await chat.teamChannel('Ops', teamKey16, { add: true }), 1);
+assert.deepEqual(texts(chat.key.ch(1)), []);
+rows.push(row(12721, { channel_idx: 1, text: 'Zed: also old' }), row(12722, { channel_idx: 1, text: 'Al: ^R 8', created_at: Date.now() / 1000 + 5 }));
+chat.disconnect(); await link('compA'); await wait(() => s.hist === 'on');
+assert.deepEqual(texts(chat.key.ch(1)), ['^R 8'], 'only what came after the team took the slot');
+assert.equal(await chat.dropTeamChannel('Ops', teamKey16), true);
+assert.deepEqual(texts(chat.key.ch(1)), [], "and the team's messages don't stay for the next channel");
 console.log('chat direct tests passed');
 process.exit(0);

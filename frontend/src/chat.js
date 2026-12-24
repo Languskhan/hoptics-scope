@@ -1,11 +1,17 @@
 // Hoptics Scope — companion chat over openHop's /ws/companion_frame, with Message Detective.
 import Connection from '../node_modules/@liamcottle/meshcore.js/src/connection/connection.js';
 import Constants from '../node_modules/@liamcottle/meshcore.js/src/constants.js';
+import BufferWriter from '../node_modules/@liamcottle/meshcore.js/src/buffer_writer.js';
+import { parse as chqParse, describe as chqDescribe } from './chq_fmt.js';
 import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, service, saveConfig, randomId, PLUGIN_ID } from './core.js';
 
 // Only these companion commands may leave the page. Key export/import, reboot,
 // radio/tx changes, CLI and raw data are refused here, whatever code asks.
 const ALLOWED = new Set([1, 2, 3, 4, 5, 7, 10, 13, 22, 31, 36, 56]);
+// Writing a channel (32) is allowed for one thing only: adding or removing the Chasqui team channel. The exact frame
+// is armed just before it is sent (armChannelWrite) and used once, so no other code can write any channel slot.
+const CMD_SET_CHANNEL = 32;
+const CHANNEL_TIMEOUT = 10000;
 const MAX_TEXT = 160;          // MeshCore's text limit, in bytes; on a channel your name counts too
 const MAX_MSGS = 300;          // per conversation, in memory only
 const MAX_FRAME = 4096;
@@ -18,6 +24,7 @@ const ADVERT_TIMEOUT = 30000;                  // openHop answers once it has tr
 class WsFrameConnection extends Connection {
   constructor(url) {
     super();
+    this.chanWrite = null;
     this.buf = new Uint8Array(0);
     this.ws = new WebSocket(url);
     this.ws.binaryType = 'arraybuffer';
@@ -44,19 +51,28 @@ class WsFrameConnection extends Connection {
   }
   async sendToRadioFrame(data) {
     const u8 = Uint8Array.from(data);
-    if (!ALLOWED.has(u8[0])) throw new Error(`Blocked companion command ${u8[0]}`);
+    if (u8[0] === CMD_SET_CHANNEL) {
+      const w = this.chanWrite; this.chanWrite = null;
+      if (!w || w.length !== u8.length || w.some((b, i) => b !== u8[i])) throw new Error('Blocked companion command 32');
+    } else if (!ALLOWED.has(u8[0])) throw new Error(`Blocked companion command ${u8[0]}`);
     if (this.ws.readyState !== 1) throw new Error('Companion link is not open');
     const out = new Uint8Array(3 + u8.length);
     out[0] = 0x3c; out[1] = u8.length & 0xff; out[2] = (u8.length >> 8) & 0xff; out.set(u8, 3);
     this.ws.send(out);
   }
   async close() { try { this.ws.close(1000, 'bye'); } catch { /* ignore */ } }
+  // the one channel write that may follow (see CMD_SET_CHANNEL), built the way meshcore.js builds it
+  armChannelWrite(idx, name, secret) {
+    const d = new BufferWriter(); d.writeByte(CMD_SET_CHANNEL); d.writeByte(idx); d.writeCString(name, 32); d.writeBytes(secret);
+    this.chanWrite = d.toBytes();
+  }
 }
+const sameBytes = (a, b) => a && b && a.length === b.length && a.every((x, i) => x === b[i]);
 
 // ---------- chat model ----------
 export const chat = (() => {
   const bus = emitter();
-  const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), hist: '', watching: 0 };
+  const s = { status: 'off', error: '', companions: [], name: '', self: null, channels: [], contacts: [], convos: new Map(), active: null, unread: new Map(), hist: '', watching: 0, teamName: '' };
   // Each companion keeps its own conversations: channel 0 on one is not channel 0 on another.
   const stores = new Map();
   const store = (name) => { if (!stores.has(name)) stores.set(name, { convos: new Map(), unread: new Map(), top: null, low: 0, pages: 0, loading: null }); return stores.get(name); };
@@ -175,13 +191,20 @@ export const chat = (() => {
       show('on');
     } catch { show('off'); } finally { if (st.loading === link) st.loading = null; }
   }
+  // openHop files channel messages by slot number. When the team channel takes or leaves a slot, what was said there
+  // before belongs to another channel, so it isn't shown under the new one.
+  const slot = (idx) => `${s.name}|${idx}`;
+  function newSlot(idx) {
+    prefs.set('chatFrom', { ...prefs.get('chatFrom'), [slot(idx)]: Date.now() / 1000 });
+    s.convos.delete(key.ch(idx)); s.unread.delete(key.ch(idx));
+  }
   function merge(st, me, rows) {
-    const touched = new Set();
+    const touched = new Set(), from = prefs.get('chatFrom') || {};
     for (const x of rows) {
       if (x.txt_type === 1 || x.txt_type === 3 || x.channel_data_type || typeof x.text !== 'string' || !x.text || !Number.isFinite(x.timestamp) || !Number.isFinite(x.created_at)) continue;
       const sender = String(x.sender_key || '').toLowerCase(), mine = sender === me;
       const other = String((mine ? x.recipient_key : sender) || '').toLowerCase();
-      if (x.is_channel ? !Number.isInteger(x.channel_idx) : !/^[0-9a-f]{12,64}$/.test(other)) continue;
+      if (x.is_channel ? !Number.isInteger(x.channel_idx) || x.created_at < (from[slot(x.channel_idx)] || 0) : !/^[0-9a-f]{12,64}$/.test(other)) continue;
       const k = x.is_channel ? key.ch(x.channel_idx) : dmKey(other, st), list = convo(k, st), raw = x.text.slice(0, 400);
       const said = mine ? { from: s.self?.name || 'Me', text: raw } : x.is_channel ? named(raw) : { from: s.contacts.find((c) => key.dm(c.pk) === k)?.name || other.slice(0, 8), text: raw };
       // the same message seen live: keep that one, it knows more (receipt, repeats)
@@ -258,6 +281,15 @@ export const chat = (() => {
     m.stage = 'delivered'; m.rtt = p.roundTrip; clearTimeout(m.timer); bus.emit('change');
   }
 
+  // Commands answered with a plain OK or error (channel and direct sends, channel writes) take turns: meshcore.js
+  // can't tell two such answers apart, so two at once could swap them.
+  let okChain = Promise.resolve(), okBusy = 0;
+  function okTurn() {
+    let done; const mine = new Promise((r) => { done = r; }), before = okChain;
+    okChain = before.then(() => mine); okBusy++;
+    return before.then(() => () => { okBusy--; done(); });
+  }
+
   // Every send is bound to one destination (kind + channel index or contact key) on one
   // companion link, fixed when the message is created. Nothing here reads s.active after
   // that, so switching conversations or companions mid-send can never redirect the text.
@@ -266,8 +298,10 @@ export const chat = (() => {
     const m = { mine: true, from: s.self?.name || 'Me', text, t: Date.now() / 1000, kind: dest.kind, stage: 'sending', repeats: [], target: dest.id, companion: dest.companion };
     add(k, m, store(dest.companion));   // shown with the companion it was written on
     pending.push(m);
+    let turn = null;
     try {
       if (advertBusy && advertBusy.link === link) await advertBusy.done;   // both are answered with a plain OK: one at a time
+      turn = await okTurn();
       if (!link || link !== conn || s.name !== dest.companion) throw new Error(`Not sent: the link to companion ${dest.companion} changed. Connect it again to send.`);
       if (dest.kind === 'ch') {
         await link.sendChannelTextMessage(Number(dest.id), text);
@@ -281,6 +315,7 @@ export const chat = (() => {
       }
     // meshcore.js rejects a refused command with no error object at all, so never assume one
     } catch (e) { m.stage = 'failed'; m.err = (e && e.message) || 'The companion refused it'; }
+    finally { turn?.(); }
     bus.emit('change');
     return m;
   }
@@ -368,7 +403,7 @@ export const chat = (() => {
     if (advertBusy?.link === link) return { ok: false, text: 'An advert is already going out.' };
     const was = localNext(), left = secsLeft(Math.max(advertNext, was));
     if (left > 0) return { ok: false, text: `Give the mesh a moment: you can advert again in ${left} s.` };
-    if (pending.some((m) => m.stage === 'sending' && Date.now() / 1000 - m.t < 30)) return { ok: false, text: 'A message is still being sent. Try again in a moment.' };
+    if (okBusy || pending.some((m) => m.stage === 'sending' && Date.now() / 1000 - m.t < 30)) return { ok: false, text: 'A message is still being sent. Try again in a moment.' };
     setLocal(Date.now() + ADVERT_WAIT[kind] * 1000);   // other tabs in this browser are held from here on
     let finish, timer, off;
     const mine = advertBusy = { link, done: new Promise((res) => { finish = res; }) };
@@ -412,13 +447,93 @@ export const chat = (() => {
       finish();
     }
   }
+  // ---------- the Chasqui team channel (chasqui.js) ----------
+  // A channel command the companion doesn't answer would leave meshcore.js listening for its reply, and a late reply
+  // would then be taken for the next command's: as with an advert, the link is closed and the user connects again.
+  function dropLink(link, why) {
+    if (conn !== link) return;
+    conn = null; link.close();
+    set('error', `${why} Scope closed the companion link so a late reply can't be mixed up with your next message. Connect again to carry on.`);
+  }
+  async function timed(link, p, why) {
+    let t;
+    try { return await Promise.race([p, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), CHANNEL_TIMEOUT); })]); }
+    catch (e) { if (e?.message === 'timeout') { dropLink(link, why); throw new Error('The companion did not answer.'); } throw e; }
+    finally { clearTimeout(t); }
+  }
+  async function reloadChannels(link) {
+    // the list ends with a plain error reply, which a send waiting for its answer could take for its own: one at a time
+    const turn = await okTurn();
+    let chans;
+    try { chans = await timed(link, link.getChannels(), "The companion didn't list its channels."); } finally { turn(); }
+    if (link !== conn) throw new Error('The companion link changed.');
+    s.channels = chans.filter((x) => x.name && x.name.trim()).map((x) => ({ idx: x.channelIdx, name: x.name.slice(0, 32) }));
+    bus.emit('change');
+    return chans;
+  }
+  // the slot holding this team (same name and key), adding it to an empty slot if asked. Never touches another channel.
+  async function teamChannel(name, key16, { add = false } = {}) {
+    const link = conn;
+    if (!link || s.status !== 'online') throw new Error('Connect the companion first (Chat).');
+    if (advertBusy?.link === link) await advertBusy.done;
+    if (link !== conn) throw new Error('The companion link changed.');
+    const chans = await reloadChannels(link);
+    const named = chans.find((x) => x.name === name);
+    if (named) {
+      if (sameBytes(Uint8Array.from(named.secret || []), key16)) return named.channelIdx;
+      throw new Error(`The companion already has a channel called "${name}" with another key. Remove it in the MeshCore app, or use another team name.`);
+    }
+    if (!add) return -1;
+    return addTeamChannel(link, chans, name, key16);
+  }
+  async function addTeamChannel(link, chans, name, key16) {
+    const free = chans.find((x) => !x.name || !x.name.trim());
+    if (!free) throw new Error('All of the companion\'s channel slots are in use. Remove one in the MeshCore app first.');
+    const turn = await okTurn();
+    try {
+      if (link !== conn) throw new Error('The companion link changed.');
+      link.armChannelWrite(free.channelIdx, name, key16);
+      await timed(link, link.setChannel(free.channelIdx, name, key16), "The companion didn't confirm the team channel.");
+    } catch (e) { link.chanWrite = null; throw new Error((e && e.message) || 'The companion refused the team channel.'); }
+    finally { turn(); }
+    const again = await reloadChannels(link);
+    const ok = again.find((x) => x.channelIdx === free.channelIdx && x.name === name && sameBytes(Uint8Array.from(x.secret || []), key16));
+    if (!ok) throw new Error('The companion did not keep the team channel.');
+    newSlot(free.channelIdx);
+    return free.channelIdx;
+  }
+  // remove the team's channel (only a slot with this exact name and key)
+  async function dropTeamChannel(name, key16) {
+    const idx = await teamChannel(name, key16);
+    if (idx < 0) return false;
+    const link = conn, zero = new Uint8Array(16), turn = await okTurn();
+    try {
+      if (!link || link !== conn) throw new Error('The companion link changed.');
+      link.armChannelWrite(idx, '', zero);
+      await timed(link, link.setChannel(idx, '', zero), "The companion didn't confirm removing the team channel.");
+    } catch (e) { if (link) link.chanWrite = null; throw new Error((e && e.message) || 'The companion refused to remove the team channel.'); }
+    finally { turn(); }
+    newSlot(idx);
+    await reloadChannels(link);
+    if (s.active === key.ch(idx)) s.active = s.channels.length ? key.ch(s.channels[0].idx) : null;
+    return true;
+  }
+  // a line on a channel through the normal send path: it shows in that chat, with Message Detective
+  function sendChannel(idx, text) {
+    const link = conn;
+    if (!link || s.status !== 'online') return Promise.resolve(null);
+    return sendTo({ kind: 'ch', id: String(idx), companion: s.name }, String(text).slice(0, MAX_TEXT), link);
+  }
   function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
 
   // A page showing chat calls this, and the function it returns when it closes.
   function watch() { s.watching++; if (s.active) s.unread.delete(s.active); return () => { s.watching--; }; }
 
-  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key, room, size, watch };
+  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key, room, size, watch, teamChannel, dropTeamChannel, sendChannel };
 })();
+
+// In the Chasqui team channel, Chasqui lines read as words, as on the console and the handhelds.
+const chqLine = (t) => { const m = chqParse(t); return m ? chqDescribe(m) : t; };
 
 // A contact's saved route. The byte packs two things: the top two bits are how long each hop's
 // code is, the low six are the number of hops. 0xFF (-1 here) means no route is known.
@@ -650,7 +765,7 @@ export function chatView(root, { drawer, compact = false }) {
     const contact = (c) => ({ k: chat.key.dm(c.pk), name: c.name, sub: `${routeText(c.outPathLen)}${same.get(c.name) > 1 ? ` · ${c.pk.slice(0, 6)}` : ''}`, n: n(chat.key.dm(c.pk)) });
     return {
       dm: dmList(s).map((x) => ({ k: x.k, name: x.name, sub: line(x.last) || 'New conversation', when: x.last ? stamp(x.at) : '', n: n(x.k) })),
-      ch: s.channels.map((c) => { const k = chat.key.ch(c.idx), m = s.convos.get(k)?.at(-1); return { k, name: c.name, sub: m ? `${m.mine ? 'You' : m.from}: ${m.text.slice(0, 60)}` : '', when: m ? stamp(m.at ?? m.t) : '', n: n(k) }; }),
+      ch: s.channels.map((c) => { const k = chat.key.ch(c.idx), m = s.convos.get(k)?.at(-1); return { k, name: c.name, sub: m ? `${m.mine ? 'You' : m.from}: ${(c.name === s.teamName ? chqLine(m.text) : m.text).slice(0, 60)}` : '', when: m ? stamp(m.at ?? m.t) : '', n: n(k) }; }),
       people: s.contacts.filter((c) => c.type === 1).map(contact),
       infra: s.contacts.filter((c) => c.type !== 1).map(contact),
     };
@@ -681,9 +796,10 @@ export function chatView(root, { drawer, compact = false }) {
   }
   function bubble(m, old) {
     const ex = m.mine ? explain(m) : null, v = m.mine ? verifyInfo(m) : null;
+    const inTeam = !!chat.s.teamName && chat.s.active?.[0] === 'c' && chat.s.channels.some((c) => chat.key.ch(c.idx) === chat.s.active && c.name === chat.s.teamName);
     return h('div', { class: `msg${m.mine ? ' mine' : ''}${old ? ' seen' : ''}` },
       !m.mine ? h('div', { class: 'msg-from', text: m.from }) : null,
-      h('div', { class: 'msg-b', text: m.text }),
+      h('div', { class: 'msg-b', text: inTeam ? chqLine(m.text) : m.text }),
       h('div', { class: 'msg-meta' },
         h('span', { text: clock(m.t) }),
         m.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detective(m) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
