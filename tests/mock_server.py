@@ -20,7 +20,7 @@ API = {
  "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "duplicate", "count": 8200}, {"reason": "hop_limit", "count": 1400}, {"reason": "score_threshold", "count": 900}]}},
  "/api/companion/": {"success": True, "data": [{"companion_name": "Open hop Companion rptr", "node_name": "Bluffs G3 Companion", "is_running": False, "contacts_count": 243, "channels_count": 14, "max_contacts": 1000, "offline_queue_size": 512}]},
 }
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+sys.path[:0] = [os.path.join(os.path.dirname(__file__), '..'), os.path.dirname(os.path.abspath(__file__))]
 import hoptics_scope_net as hn
 NETCFG = hn.net_config({"net_source": "corescope", "net_url": "wss://scope.sacmesh.org/ws", "net_mine": ["A1B2C3D4E5F6", "0BADC0FFEE00"], "mqtt_pass": "x"})
 _col = hn.Collector(NETCFG["net_mine"]); _col.status("live")
@@ -35,6 +35,32 @@ for k in range(400):
         _col.add(dict(d, obs=o[0], name=o[1], snr=round(random.uniform(-12, 11), 1), rssi=random.randint(-120, -70)), frozenset(NETCFG['net_regions']))
     _col.add(dict(d, obs='AAAA0000000%d' % (k % 4 + 1), name='far', snr=1.0, rssi=-90), frozenset(NETCFG['net_regions']))
 NETSNAP = _col.snapshot(NETCFG); NETSNAP["recent"][0]["hash"] = "%016X" % 7
+# Reach: the real worker against a pretend server (REACH_OFF=1 shows the page with no server set)
+import hoptics_scope_reach as hr
+from fake_corescope import Fake, ME
+FAKE = Fake(); OFF = bool(os.environ.get('REACH_OFF'))
+def slow(u): time.sleep(.25); return FAKE.fetch(u)
+REACH = hr.Reach(dict(NETCFG, net_source='off') if OFF else NETCFG, 'mock', _col, fetch=slow); REACH.start()
+API["/api/stats"]["local_hash"] = "0x5e29"; API["/api/stats"]["neighbors"] = {n["public_key"]: dict(nb(i), node_name=n["name"], latitude=n["lat"] or 0, longitude=n["lon"] or 0, is_repeater=True) for i, n in enumerate(FAKE.nodes[1:50])}
+API["/api/trace_info"] = {"success": True, "data": {"hashes": {"1": "0x5e", "2": "0x5e29", "4": "0x5e29d0b6"}}}
+CODES = [FAKE.code(n) for n in FAKE.nodes[1:14]]
+def sent(i):
+    '''One packet this repeater passed on, and the echoes it heard of it.'''
+    h = "%016X" % (0xABC0000000000000 + i); t = now - 30 - i * 41; first = random.choice(CODES); base = dict(pkt(1), packet_hash=h, route=1, type=random.choice([5, 5, 4, 2]), drop_reason=None)
+    out = [dict(base, timestamp=t, transmitted=True, is_duplicate=False, original_path=json.dumps([first]))]
+    for k in random.sample(CODES, random.choice([0, 1, 1, 2, 3])): out.append(dict(base, timestamp=t + 1, transmitted=False, is_duplicate=True, original_path=json.dumps([first, "5E29", k])))
+    return out
+_col.directory.update({k[:12]: {"region": v[3], "name": v[0], "lat": v[1] or None, "lon": v[2] or None} for k, v in FAKE.obs.items()})
+SENT = [p for i in range(60) for p in sent(i)]
+for k in range(12):   # packets still spreading, for the live map
+    rs = [x for x in FAKE.routes(f"live{k}") if random.random() < .5]
+    for x in rs: _col.add({"hash": "%016X" % (0xFEED0000 + k), "type": 5, "route": 1, "hops": 1, "hsz": 2, "path": json.loads(x["path_json"]), "len": 40, "obs": "A1B2C3D4E5F6", "name": "BLUFFS HOPTICS RC32", "snr": 3.0, "rssi": -90}, frozenset(NETCFG['net_regions']))
+def reach_runtime(rt):
+    for x in _col.recent.values():
+        if x["hash"].startswith("00000000FEED"): x["_at"] = int(time.time())
+    if not OFF: rt["network"] = _col.snapshot(NETCFG)
+    else: rt["network"] = {"settings": {"net_source": "off"}, "state": "off"}
+    rt["reach"] = REACH.snapshot(_col.live_hops()); return rt
 class H(SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
     def j(self, o): b = json.dumps(o).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(b)
@@ -46,10 +72,11 @@ class H(SimpleHTTPRequestHandler):
             try: rt = json.load(open(os.path.join(DATA, 'runtime.json')))
             except (OSError, ValueError): return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': False}})
             rt['network'] = NETSNAP; return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': rt}})
-        if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': {'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]}}})
+        if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': reach_runtime({'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]})}})
         if p == '/api/plugins/settings' and DATA: return self.j({'success': True, 'data': {'config': live_config()}})
         if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine']}}})
         if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
+        if p == '/api/recent_packets' and 'limit=1000' in q: return self.j(sorted(SENT, key=lambda x: -x['timestamp']))
         if p == '/api/recent_packets': return self.j([dict(pkt(i), packet_hash=NETSNAP['recent'][i]['hash'].lower()) if i < 12 else pkt(i) for i in range(120)])
         if p == '/api/metrics_graph_data': return self.j({"success": True, "data": series(hrs)})
         if p == '/api/noise_floor_history': return self.j({"success": True, "data": {"history": [{"timestamp": now - hrs * 3600 + i * hrs * 36, "noise_floor_dbm": -112 + 3 * math.sin(i / 8) + random.random()} for i in range(100)]}})
@@ -68,6 +95,8 @@ class H2(H):
             body = json.loads(b)
             tmp = os.path.join(DATA, '.cfg.tmp'); json.dump(body['config'], open(tmp, 'w')); os.replace(tmp, os.path.join(DATA, 'config.json'))
             if body.get('restart'): start_service()
+        if self.path.startswith('/api/plugins/settings'): REACH.ask(hr.ask_config(json.loads(b).get('config')))
+        if self.path.startswith('/api/send_advert'): FAKE.advert(ME, 'Bluffs <b>G3</b>', LAT, LON)
         self.j({'success': True})
 
 # Live mode (SCOPE_DATA=/some/dir): run the real Scope service in that folder, serve its runtime.json

@@ -1,11 +1,12 @@
 // Hoptics Scope — Doppler map: zoom/pan map, sweep, and live LoRa-chirp packets on their real paths.
-import { h, clear, prefs, feed, linkQuality, hops as hopList, geo } from './core.js';
+import { h, clear, prefs, feed, service, self, linkQuality, hops as hopList, geo } from './core.js';
+import { choose } from './reachlib.js';
 
 const TILE = 256;
 const TILE_URL = (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 const wx = (lon, z) => ((lon + 180) / 360) * TILE * 2 ** z;
 const wy = (lat, z) => { const s = Math.sin((Math.max(-85, Math.min(85, lat)) * Math.PI) / 180); return (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * TILE * 2 ** z; };
-const MAX_ACTIVE = 12;
+const MAX_ACTIVE = 12, MAX_NET = 40;   // chirps in flight at once: your repeater's packets, and other observers'
 
 // LoRa up-chirp ribbon along +x, `n` chirps over `len` px.
 function chirpD(len, amp, n = 3, steps = 90) {
@@ -124,13 +125,20 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     if (c.length > 1) guessed = true;
     return c.sort((a, b) => (b.repeater - a.repeater) || ((a.km ?? 1e9) - (b.km ?? 1e9)))[0];
   };
-  const active = [];
+  const active = [], wave = chirpD(ribbonLen, amp);
+  let netN = 0;
   const motion = () => prefs.get('motion') !== false;
   function onPacket(p) {
-    if (!motion() || active.length >= MAX_ACTIVE) return;
+    if (!motion() || active.length - netN >= MAX_ACTIVE) return;
     const tone = linkQuality(p.snr).tone;
     guessed = false;
-    const hops = hopList(p.original_path, p.path_hash_size).map(byPrefix).filter(Boolean);
+    const codes = hopList(p.original_path, p.path_hash_size), mi = self.key ? codes.findIndex((c) => self.key.startsWith(c.toUpperCase())) : -1;
+    if (mi >= 0 && !p.transmitted && feed.state.packets.some((x) => x.transmitted && x.packet_hash === p.packet_hash)) {                 // our own packet coming back: show who picked it up from us
+      const n = byPrefix(codes[mi + 1]);
+      if (n) active.push({ chain: [[me.lat, me.lon], [n.lat, n.lon]], t0: performance.now(), segMs: 1400, tone: 'sent', el: null, seg: -1, guess: guessed });
+      return;
+    }
+    const hops = codes.map(byPrefix).filter(Boolean);
     const src = byPrefix(p.src_hash);
     if (p.type === 4) { const at = src || hops[0]; if (at) ring(at.lat, at.lon, 'advert'); if (!hops.length) return; }
     const chain = [...(src && !hops.includes(src) ? [src] : []), ...hops].map((n) => [n.lat, n.lon]);
@@ -138,6 +146,31 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     chain.push([me.lat, me.lon]);
     const segMs = Math.max(700, Math.min(2600, (p.airtime_ms || 400) * 2));
     active.push({ chain, t0: performance.now(), segMs, tone, el: null, seg: -1, guess: guessed, faded: !p.transmitted && (p.is_duplicate || p.drop_reason) });
+  }
+  // Packets other observers report: each new step of a packet's route flies from the repeater before it.
+  const drawn = new Map();                           // packet -> steps already shown
+  function onNet(sn) {
+    const recent = sn?.network?.recent;
+    if (!recent || prefs.get('netOnMap') === false) return;
+    const places = sn.reach?.places || {}, now = performance.now();
+    for (const r of recent) {
+      if (!Array.isArray(r.tree)) continue;
+      const from = drawn.get(r.hash) || 0;
+      if (r.tree.length <= from) continue;
+      drawn.delete(r.hash); drawn.set(r.hash, r.tree.length); if (drawn.size > 200) drawn.delete(drawn.keys().next().value);
+      if (!motion() || document.hidden) continue;
+      const pos = [], depth = [], start = now + Math.random() * 3500; let base = -1;
+      r.tree.forEach(([code, up], i) => {
+        const prev = up >= 0 && up < i ? pos[up] : null, c = String(code), pl = places[c];
+        depth[i] = up >= 0 && up < i ? depth[up] + 1 : 0;
+        const list = pl ? pl.c.map(([name, lat, lon]) => ({ name, lat, lon })) : located.filter((n) => !n.mt && n.repeater && n.pk.toLowerCase().startsWith(c.toLowerCase()));
+        const n = self.key.startsWith(c.toUpperCase()) && self.key ? { ...me, guess: false } : choose(list, pl ? pl.sure : c.length > 2, prev);
+        pos[i] = okCoord(n) ? n : prev;
+        if (i < from || !prev || pos[i] === prev || netN >= MAX_NET) return;
+        if (base < 0) base = depth[i];
+        active.push({ chain: [[prev.lat, prev.lon], [n.lat, n.lon]], t0: start + Math.max(0, depth[i] - base) * 900, segMs: 900, tone: 'net', net: true, el: null, seg: -1, guess: n.guess }); netN += 1;
+      });
+    }
   }
   function ring(lat, lon, tone) {
     const [x, y] = P(lat, lon);
@@ -148,18 +181,17 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   function tick(now) {
     for (let i = active.length - 1; i >= 0; i--) {
       const a = active[i], k = (now - a.t0) / a.segMs, seg = Math.floor(k);
-      if (seg >= a.chain.length - 1) { a.el?.remove(); active.splice(i, 1); const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
+      if (k < 0) continue;
+      if (seg >= a.chain.length - 1) { a.el?.remove(); active.splice(i, 1); if (a.net) netN -= 1; const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
       if (seg !== a.seg && seg > 0) { const hop = a.chain[seg]; ring(hop[0], hop[1], a.tone); }
       a.seg = seg;
       const [x1, y1] = P(...a.chain[seg]), [x2, y2] = P(...a.chain[seg + 1]);
       const L = Math.hypot(x2 - x1, y2 - y1), ang = (Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI;
       const head = (k - seg) * (L + ribbonLen) - ribbonLen;
       if (!a.el) {
-        a.el = h('g', { class: `dm-pkt t-${a.tone}${a.faded ? ' faded' : ''}${a.guess ? ' guess' : ''}` }, h('path', { class: 'dm-glow' }), h('path', { class: 'dm-wave' }), h('line', { class: 'dm-trail' }));
+        a.el = h('g', { class: `dm-pkt t-${a.tone}${a.faded ? ' faded' : ''}${a.guess ? ' guess' : ''}` }, h('path', { class: 'dm-glow', d: wave }), h('path', { class: 'dm-wave', d: wave }), h('line', { class: 'dm-trail' }));
         gFx.append(a.el);
       }
-      const d = chirpD(ribbonLen, amp);
-      a.el.firstChild.setAttribute('d', d); a.el.children[1].setAttribute('d', d);
       a.el.firstChild.setAttribute('transform', `translate(${x1} ${y1}) rotate(${ang}) translate(${head} 0)`);
       a.el.children[1].setAttribute('transform', `translate(${x1} ${y1}) rotate(${ang}) translate(${head} 0)`);
       const tr = a.el.children[2];
@@ -167,7 +199,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     }
     raf = requestAnimationFrame(tick);
   }
-  const unsub = feed.on('packet', onPacket);
+  const un1 = feed.on('packet', onPacket), un2 = service.on('change', onNet), un3 = prefs.get('netOnMap') === false ? () => {} : service.quick(true), unsub = () => { un1(); un2(); un3(); };
   const ro = new ResizeObserver(() => draw());
   requestAnimationFrame(() => { ro.observe(wrap); fit(); raf = requestAnimationFrame(tick); });
   wrap.destroy = () => { unsub(); ro.disconnect(); cancelAnimationFrame(raf); };

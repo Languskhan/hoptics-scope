@@ -1,13 +1,14 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
+import { reachView, openInReach } from './reach.js';
 import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['reach', 'Reach'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -274,7 +275,7 @@ const W = {
     return service.quick(true);
   } },
   mtchat: { title: 'Meshtastic chat', desc: 'Read and send on Meshtastic right from the deck.', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return mtChatView(box, { drawer, compact: true }); } },
-  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true }); } },
+  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true, onFollow: followIt }); } },
 };
 const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['why', 'l'], ['mix', 'l'], ['nbrs', 'full'], ['noisechart', 'l'], ['pi', 'l']];
 const sv = (m, t) => series(m, t).map((p) => p[1]);
@@ -515,6 +516,7 @@ function packetDrawer(p) {
   drawer('Packet', h('div', null,
     h('div', { class: `verdict t-${p.transmitted ? 'good' : p.drop_reason ? 'warn' : 'c1'}` }, h('b', { text: typeName(p.type) }), h('p', { text: story.join(' ') })),
     path.length ? h('div', { class: 'sub' }, h('h4', { text: 'Path so far' }), h('div', { class: 'path' }, path.map((x, i) => [i ? h('span', { class: 'path-a', text: '›' }) : null, h('span', { class: 'chip mono', text: x })]), h('span', { class: 'path-a', text: '›' }), h('span', { class: 'chip c1', text: 'you' }))) : null,
+    p.packet_hash ? h('button', { class: 'btn', type: 'button', onclick: () => followIt(p.packet_hash) }, icon('reach', 16), 'See where it went') : null,
     h('dl', { class: 'kv' }, [['Hash', p.packet_hash], ['Source', p.src_hash], ['Destination', p.dst_hash], ['Route', routeName(p.route)], ['Payload', `${num(p.payload_length)} bytes`], ['Length', `${num(p.length)} bytes`], ['Score', num(p.score, 2)], ['Listen-before-talk', p.lbt_channel_busy ? `busy · ${p.lbt_attempts} tries` : `${num(p.lbt_attempts)} tries`], ['Path hash size', `${num(p.path_hash_size)} byte`]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: 'mono', text: v ?? '—' })])),
     raw ? h('div', { class: 'sub' }, h('h4', null, 'Raw packet ', h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(raw) }, icon('copy', 14))), h('pre', { class: 'hexdump', text: raw.match(/.{1,32}/g).join('\n') })) : null));
 }
@@ -531,7 +533,7 @@ views.nodes = (root) => {
     rep.latitude && rep.longitude
       ? (mapEl = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: state.stats?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) }))
       : h('div', { class: 'empty big', text: 'Set your repeater location in openHop to see the map.' }),
-    h('div', { class: 'legend row' }, legend('good', 'SNR ≥ 0 dB'), legend('warn', '−7 to 0 dB'), legend('bad', 'below −7 dB'), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'), mtMapNodes(mt.snap()).length ? h('div', { class: 'lg' }, h('i', { class: 'tri' }), 'Meshtastic') : null,
+    h('div', { class: 'legend row' }, legend('good', 'SNR ≥ 0 dB'), legend('warn', '−7 to 0 dB'), legend('bad', 'below −7 dB'), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'), h('div', { class: 'lg' }, h('i', { class: 'wv sent' }), 'picked up from you'), netOn() ? h('div', { class: 'lg' }, h('i', { class: 'wv net' }), 'seen by other observers') : null, mtMapNodes(mt.snap()).length ? h('div', { class: 'lg' }, h('i', { class: 'tri' }), 'Meshtastic') : null,
       prefs.get('tiles') ? null : h('button', { class: 'linkish', type: 'button', onclick: () => go('settings'), text: 'Turn on street map' })));
   const list = h('section', { class: 'card glass' });
   const cols = [['name', 'Name'], ['type', 'Type'], ['snr', 'SNR'], ['rssi', 'RSSI'], ['km', 'Distance'], ['deg', 'Bearing'], ['last', 'Last heard'], ['adverts', 'Adverts']];
@@ -555,6 +557,7 @@ views.nodes = (root) => {
   root.append(h('div', { class: 'nodes-grid' }, scope, list)); draw();
   return () => mapEl?.destroy?.();
 };
+const netOn = () => prefs.get('netOnMap') !== false && !['off', undefined].includes(service.st.snap?.network?.settings?.net_source);
 const legend = (t, l) => h('div', { class: 'lg' }, h('i', { class: `dot t-${t}` }), l);
 
 function nodeDrawer(n) {
@@ -587,17 +590,20 @@ views.chat = (root) => {
     if (lay === 'both') {
       const a = h('div', { class: 'chatcol' }), b = h('div', { class: 'chatcol' });
       box.append(h('div', { class: 'chat-duo' }, a, b));
-      undo.push(chatView(a, { drawer, compact: true }), mtChatView(b, { drawer, compact: true }));
+      undo.push(chatView(a, { drawer, compact: true, onFollow: followIt }), mtChatView(b, { drawer, compact: true }));
     } else {
       const c = h('div');
       box.append(c);
-      undo.push(lay === 'meshcore' ? chatView(c, { drawer }) : mtChatView(c, { drawer }));
+      undo.push(lay === 'meshcore' ? chatView(c, { drawer, onFollow: followIt }) : mtChatView(c, { drawer }));
     }
   }
   paint();
   return () => undo.forEach((f) => f?.());
 };
 views.meshtastic = (root) => meshtasticView(root, { drawer, closeDrawer, home: () => state.stats?.config?.repeater, goChat: (which) => { prefs.set('chatLayout', prefs.get('chatLayout') === 'meshcore' ? 'meshtastic' : prefs.get('chatLayout') || 'both'); go('chat'); } });
+
+views.reach = (root) => reachView(root, { drawer, go, nodes: neighbours, stats: () => state.stats });
+const followIt = (hash) => { openInReach(hash); closeDrawer(); go('reach'); };
 
 // ---------- system ----------
 views.system = (root) => {
@@ -635,6 +641,7 @@ views.settings = (root) => {
       opt('units', 'Distance', [['mi', 'Miles'], ['km', 'Kilometres']]),
       opt('temp', 'Temperature', [['C', '°C'], ['F', '°F']]),
       opt('tiles', 'Street map on the maps', [[false, 'Off (private)'], [true, 'On']], 'Loads map pictures from OpenStreetMap'),
+      opt('netOnMap', 'Other packets on the Scope map', [[true, 'Show'], [false, 'Hide']], "Packets your Hoptics Network server or broker reports"),
       opt('mtOnMap', 'Meshtastic nodes on the Scope map', [[true, 'Show'], [false, 'Hide']])),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
       opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),
@@ -838,7 +845,7 @@ async function boot() {
   chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
   api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
-  try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
+  try { await loadCore(); await loadSelf(state.stats?.local_hash); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
   feed.seed(); feed.connect(); startSessionRefresh();
   const tickDeck = () => setTimeout(() => loadCore().then(() => { if (current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') deckRefresh?.(); }).catch(() => {}).finally(tickDeck), (Number(prefs.get('refresh')) || 30) * 1000);
   tickDeck();

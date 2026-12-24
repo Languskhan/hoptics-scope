@@ -496,7 +496,7 @@ export function mentionList(s, q, max = 30) {
 }
 
 // ---------- view ----------
-export function chatView(root, { drawer, compact = false }) {
+export function chatView(root, { drawer, compact = false, onFollow = null }) {
   let unsub = chat.on('change', () => schedule());
   const unquick = prefs.get('verify') !== false ? service.quick(true) : () => {};   // fresher observer counts while chat is open
   const unwatch = chat.watch();
@@ -707,6 +707,7 @@ export function chatView(root, { drawer, compact = false }) {
         past ? null : [kv('Packet', m.hash ? m.hash.slice(0, 16) : 'not heard yet'), kv('Airtime', m.airtime ? `${Math.round(m.airtime)} ms` : '—'),
         kv('Repeats heard', String(m.repeats.length)), kv('Round trip', m.rtt ? `${(m.rtt / 1000).toFixed(1)} s` : '—'),
         v.on && v.feedOn ? kv('Observers heard it', `${v.n} (Verified at ${v.need})`) : null]),
+      m.hash && onFollow ? h('button', { class: 'btn ghost sm', type: 'button', onclick: () => onFollow(m.hash) }, icon('reach', 14), 'See where it went') : null,
       v.on && !v.feedOn && !past ? h('p', { class: 'fine', text: 'To verify messages, turn on Hoptics Network (Network page, CoreScope feed such as SacMesh).' }) : null,
       v.on && v.feedOn && !v.ok && m.hash ? h('p', { class: 'fine', text: `Not verified yet. Observer reports can take a few seconds to arrive; Scope keeps checking for 15 minutes. Your own boards don't count.` }) : null,
       m.repeats.length ? h('div', { class: 'sub' }, h('h4', { text: 'Echoes heard' }), h('div', { class: 'chips' }, m.repeats.map((r) => h('span', { class: 'chip', text: `${r.snr} dB · ${r.rssi} dBm` })))) : null,

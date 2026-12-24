@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "hoptics.scope",
   "name": "Hoptics Scope",
-  "version": "0.8.10",
-  "description": "Hoptics Scope: a command deck for your openHop repeater that you arrange yourself, with a Meshtastic node alongside (on the Pi, your computer or its own Wi-Fi). Doppler map, live traffic, MeshCore and Meshtastic chat side by side with delivery status, a weather/earthquake alerts desk you send from by hand, and Hoptics Network (your region's observers, read-only). Opens no network port.",
+  "version": "0.8.11",
+  "description": "Hoptics Scope: a command deck for your openHop repeater that you arrange yourself, with a Meshtastic node alongside (on the Pi, your computer or its own Wi-Fi). Doppler map, live traffic, MeshCore and Meshtastic chat side by side with delivery status, a weather/earthquake alerts desk you send from by hand, Hoptics Network (your region's observers, read-only), and Reach (follow where your packets went, and test a new node). Opens no network port.",
   "ui": {
     "type": "application",
     "entry": "ui/index.html"
@@ -33,6 +33,7 @@
       "mqtt_topic": "meshcore/+/+/packets",
       "net_mine": [],
       "net_regions": [],
+      "reach_ask": null,
       "mt_mode": "off",
       "mt_host": "",
       "mt_port": 4403,
