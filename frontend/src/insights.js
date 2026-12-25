@@ -160,40 +160,74 @@ export function insightsView(root, { stats, neighbours }) {
   }
 
   // ---------- channels ----------
+  // The service on the Pi counts these from openHop's own records (hoptics_scope_chan.py), for the whole week. When it
+  // can't, openHop's API is asked instead: slower, and at most API_MAX packets.
+  const API_MAX = 8000;
   function chanTab(box) {
-    const my = token, live = () => alive() && token === my;
-    const mine = () => (Array.isArray(prefs.get('chanNames')) ? prefs.get('chanNames') : []).map(tidyChannel).filter(Boolean).slice(0, 60);
+    const my = token, live = () => alive() && token === my, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const names = (v) => [...new Set((Array.isArray(v) ? v : []).map(tidyChannel).filter(Boolean))].slice(0, 60);
+    let mine = [], own = [], raw = null;
     const q = h('input', { class: 'search', maxlength: 31, placeholder: '#yourtown', 'aria-label': 'Channel name' });
+    // names live in Scope's settings, so the service can use them and every browser shows the same
+    const setNames = async (change) => { await saveConfig((c) => { mine = names(change(names(c.chan_names))); return { chan_names: mine, chan_own: own }; }, { restart: false }); };
+    async function start() {
+      draw(null);
+      try {
+        const [cfg, comp] = await Promise.all([api('/api/plugins/settings?id=hoptics.scope'), api('/api/companion/channels').catch(() => null)]), c = cfg?.config || {}, local = names(prefs.get('chanNames'));
+        mine = names(c.chan_names); own = Array.isArray(comp) ? names(comp.map((x) => String(x?.name || '')).filter((n) => n.startsWith('#'))) : names(c.chan_own);
+        if (local.some((n) => !mine.includes(n)) || own.join() !== names(c.chan_own).join()) await setNames((l) => [...l, ...local]);
+        if (local.length) prefs.set('chanNames', []);
+        if (live()) await load(S.chHours);
+      } catch (e) { if (live()) fail(box, e, start); }
+    }
+    // the service's counts, once they use the names we have now; null when it has none to give
+    async function counted(hours) {
+      for (let i = 0; i < 80; i++) {
+        const c = (i ? await service.load() : service.st.snap || await service.load())?.channels;
+        if (!live() || S.chHours !== hours) return null;
+        if (!c || c.state === 'none') return null;
+        if (c.state === 'ok' && c.windows && [...(c.names || [])].sort().join() === [...new Set([...mine, ...own])].sort().join()) return c;
+        await wait(1500);
+        if (i % 5 === 4) { const k = (await api('/api/plugins/settings?id=hoptics.scope'))?.config || {}; mine = names(k.chan_names); own = names(k.chan_own); }   // changed from another browser
+      }
+      throw new Error("Scope's service is still counting. Try again in a minute.");
+    }
     const load = async (hours) => {
       S.chHours = hours; draw(null);
       try {
+        const c = await counted(hours); if (!live() || S.chHours !== hours) return;
+        if (c) { const w = c.windows[hours]; draw({ hours, since: c.since, at: c.at, ...w, L: w.rows.map(([name, code, n, hops, last, slots]) => ({ name, code, n, hops, last, slots })) }); return; }
         const now = Date.now() / 1000;
-        const [rows, comp] = await Promise.all([api(`/api/filtered_packets?type=5&limit=8000&start_timestamp=${Math.floor(now - hours * 3600)}`, { timeout: 45000 }), api('/api/companion/channels').catch(() => [])]);
+        if (raw?.hours !== hours || now - raw.now > 300) {
+          const rows = await api(`/api/filtered_packets?type=5&limit=${API_MAX}&start_timestamp=${Math.floor(now - hours * 3600)}`, { timeout: 45000 });
+          if (!Array.isArray(rows)) throw new Error("openHop's packet list wasn't understood.");
+          raw = { rows: rows.reverse(), hours, now };                // oldest first, so a message counts from when it was first heard
+        }
         if (!live() || S.chHours !== hours) return;
-        if (!Array.isArray(rows)) throw new Error("openHop's packet list wasn't understood.");
-        S.chans = { rows, hours, now, own: (Array.isArray(comp) ? comp : []).map((c) => String(c?.name || '')).filter((n) => n.startsWith('#')).map(tidyChannel).filter(Boolean) };
-        draw(S.chans);
-      } catch (e) { if (live()) fail(box, e, () => load(hours)); }
+        const regions = (service.st.snap?.network?.settings?.net_regions || []).map(tidyChannel).filter(Boolean);
+        const L = channelsHeard(raw.rows, [...new Set([...KNOWN, ...regions, ...own, ...mine])], { now: raw.now, hours, pathOf }), named = L.filter((c) => c.name).length;
+        draw({ hours, at: raw.now, since: raw.rows.length >= API_MAX ? +raw.rows[0].timestamp : 0, L, named, unknown: L.length - named, n: L.reduce((a, c) => a + c.n, 0) });
+      } catch (e) { if (live() && S.chHours === hours) fail(box, e, () => load(hours)); }
     };
-    const add = () => { const n = tidyChannel(q.value); if (!n) { q.focus(); q.select(); return; } prefs.set('chanNames', [...new Set([n, ...mine()])].slice(0, 60)); q.value = ''; if (S.chans) draw(S.chans); };
+    const change = async (fn) => { try { draw(null); await setNames(fn); if (live()) await load(S.chHours); } catch (e) { if (live()) fail(box, e, start); } };
+    const add = () => { const n = tidyChannel(q.value); if (!n) { q.focus(); q.select(); return; } q.value = ''; change((l) => [n, ...l]); };
     q.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     function draw(d) {
       const seg = pick([[24, '24h'], [72, '3d'], [168, '7d']], S.chHours, load);
       if (!d) { clear(box).append(card('Channels heard', seg, h('div', { class: 'skel' }), slow())); return; }
-      const regions = (service.st.snap?.network?.settings?.net_regions || []).map(tidyChannel).filter(Boolean);
-      const L = channelsHeard(d.rows, [...new Set([...KNOWN, ...regions, ...d.own, ...mine()])], { now: d.now, hours: d.hours, pathOf }), named = L.filter((c) => c.name), top = Math.max(1, ...L.flatMap((c) => c.slots));
+      const { L } = d, top = Math.max(1, ...L.flatMap((c) => c.slots)), part = d.since > d.at - d.hours * 3600 + 3600, missing = mine.filter((n) => !L.some((c) => c.name === n));
       const spark = (s) => h('svg', { class: 'in-sp', viewBox: '0 0 96 22', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, s.map((v, i) => (v ? h('rect', { x: i * 4, width: 3, y: 22 - Math.max(2, (v / top) * 22), height: Math.max(2, (v / top) * 22), rx: 1 }) : null)));
       const row = (c) => h('div', { class: 'in-row' }, h('span', { class: c.name ? '' : 'rc-none', title: c.name ? '' : 'Only its 1-byte code is known. More than one channel can share a code.', text: c.name || `Unknown (code ${c.code})` }), spark(c.slots), h('span', { class: 'mono', text: num(c.n) }), h('span', { class: 'mono dim', text: num(c.hops, c.hops % 1 ? 1 : 0) }), h('span', { class: 'dim', text: ago(c.last) }));
-      const missing = mine().filter((n) => !L.some((c) => c.name === n)), oldest = Math.min(...d.rows.map((p) => +p.timestamp || Infinity));
-      clear(box).append(minis([['Channels named', num(named.length)], ['Unknown codes', num(L.length - named.length)], ['Messages heard', num(L.reduce((a, c) => a + c.n, 0))], ['Busiest', named[0]?.name || '—']]),
+      clear(box).append(minis([['Channels named', num(d.named)], ['Unknown codes', num(d.unknown)], ['Messages heard', num(d.n)], ['Busiest', L.find((c) => c.name)?.name || '—']]),
+        part ? h('div', { class: 'verdict t-warn' }, h('p', { text: `These counts only go back to ${when(d.since)}, not the full ${d.hours === 24 ? '24 hours' : `${d.hours / 24} days`}. Anything older isn't stored, or was too much to count.` })) : null,
         h('div', { class: 'rc-two' }, card('Channels heard', seg, L.length ? h('div', { class: 'in-chan' }, h('div', { class: 'in-row head' }, h('span', { text: 'Channel' }), h('span', { text: 'When' }), h('span', { text: 'Heard' }), h('span', { text: 'Hops' }), h('span', { text: 'Last' })), L.map(row)) : h('div', { class: 'empty big', text: 'No channel messages heard in this time.' }),
-          d.rows.length >= 8000 && Number.isFinite(oldest) ? h('p', { class: 'fine', text: `A busy mesh: this covers back to ${when(oldest)}.` }) : null),
+          d.named + d.unknown > L.length ? h('p', { class: 'fine', text: `The ${L.length} busiest of ${d.named + d.unknown}.` }) : null),
         card('Know a channel?', null, h('p', { class: 'dim', text: 'Channels are heard as a code. Add a name people use near you, and Scope checks whether it matches.' }), h('div', { class: 'row gap' }, q, h('button', { class: 'btn ghost', type: 'button', onclick: add, text: 'Add' })),
-          mine().length ? h('div', { class: 'chips' }, mine().map((n) => h('button', { class: 'chip', type: 'button', title: 'Remove', onclick: () => { prefs.set('chanNames', mine().filter((y) => y !== n)); draw(d); }, text: `${n} ×` }))) : null,
+          mine.length ? h('div', { class: 'chips' }, mine.map((n) => h('button', { class: 'chip', type: 'button', title: 'Remove', onclick: () => change((l) => l.filter((y) => y !== n)), text: `${n} ×` }))) : null,
           missing.length ? h('p', { class: 'fine', text: `Not heard in this time: ${missing.join(', ')}` }) : null,
           h('p', { class: 'fine', text: 'Scope recognises channels by name only. It never opens or shows a message here, and private channels stay unknown. Hops is the usual distance travelled before reaching you.' }))));
     }
-    load(S.chHours);
+    start();
   }
 
   function paint() {

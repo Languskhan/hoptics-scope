@@ -21,6 +21,7 @@ with sync_playwright() as p:
         g.fill('.form input[maxlength]', f'Filter <i>{d}</i>'); g.click('text=Add to the log'); g.wait_for_selector(f'.in-pick:has-text("Filter <i>{d}</i>")'); assert len(posts) == 1
         x = g.locator(f'.in-ch:has-text("Filter <i>{d}</i>") button:has-text("Delete")'); x.click(); x.click(); g.wait_for_selector(f'.in-pick:has-text("Filter <i>{d}</i>")', state='detached')
         tab('Channels'); g.wait_for_selector('.in-chan .in-row:has-text("#test")'); assert 'code 86' in g.inner_text('.in-chan'); g.fill('input[aria-label="Channel name"]', 'SecretPlace'); g.click('text=Add >> nth=-1'); g.wait_for_selector('.in-chan .in-row:has-text("#secretplace")'); assert 'code 86' not in g.inner_text('.in-chan'); shot('chan')
+        g.click('.chip:has-text("#secretplace")'); g.wait_for_selector('.in-chan .in-row:has-text("code 86")')   # names are shared by every browser: take it out again
         n = len(posts); g.goto(U + 'reach'); tab('Trace a route'); assert g.is_disabled('text=Send one trace'); g.fill('input[aria-label="Repeater to add"]', 'nope'); g.press('input[aria-label="Repeater to add"]', 'Enter'); assert "hasn't heard" in g.inner_text('.v-reach p[role=status]')
         if g.locator('.chip:has-text("+ ")').count() == 0: raise SystemExit('no direct neighbours offered')
         g.click('.chip:has-text("+ ") >> nth=0'); g.click('.chip:has-text("+ ") >> nth=0'); assert not [u for u in posts if 'trace' in u or 'advert' in u], 'nothing is transmitted before the button'

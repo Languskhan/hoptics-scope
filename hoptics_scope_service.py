@@ -2,7 +2,8 @@
 
 Fetches weather (NWS) and earthquake (USGS) alerts for the configured area,
 optionally follows Hoptics Network (hoptics_scope_net) and a Meshtastic node on
-the Pi (hoptics_scope_mesh), looks up where packets went (hoptics_scope_reach), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+the Pi (hoptics_scope_mesh), looks up where packets went (hoptics_scope_reach),
+counts the channels heard (hoptics_scope_chan), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
 users can read (GET /api/plugins/runtime). It opens no network port. It never
 transmits on MeshCore; on Meshtastic it sends only the text messages you send from
 Scope's chat (alerts are always a manual button).
@@ -22,6 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import hoptics_scope_chan as chan
 import hoptics_scope_mesh as mesh
 import hoptics_scope_net as net
 import hoptics_scope_reach as reach
@@ -30,7 +32,7 @@ try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.8.18"
+    VERSION = "0.8.19"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -267,6 +269,8 @@ def main():
     old_ask = reach.ask_config(raw)
     rch = reach.Reach(ncfg, UA, network.col, seen=old_ask["id"] if old_ask else None)
     rch.start()
+    chans = chan.Channels(DATA, raw)
+    chans.start()
     mcfg = mesh.mt_config(raw)
     mt = mesh.Mesh(mcfg, DATA)
     mt.start()
@@ -289,6 +293,7 @@ def main():
             raw = read_raw_config()
             mt.take_outbox(mesh.outbox(raw.get("mt_outbox")))
             rch.ask(reach.ask_config(raw))
+            chans.names(raw)
             mine = net.net_config(raw)["net_mine"]      # "my boards" changes apply live: no restart, so the feed stays connected
             if mine != ncfg["net_mine"]:
                 ncfg["net_mine"] = mine
@@ -305,11 +310,15 @@ def main():
         if rch.fresh.is_set() and now - last_write >= 1:
             rch.fresh.clear()
             next_write = 0
+        if chans.fresh.is_set():
+            chans.fresh.clear()
+            next_write = 0
         if now >= next_write:
             last_write = now
             snap = dict(base)
             snap["network"] = network.col.snapshot(ncfg)
             snap["reach"] = rch.snapshot(network.col.live_hops())
+            snap["channels"] = chans.snapshot()
             snap["meshtastic"] = mt.snapshot(ports)
             snap["updated_net"] = int(now)
             write_runtime(snap)
@@ -323,6 +332,7 @@ def main():
     poller.stop.set()
     network.shutdown()
     rch.shutdown()
+    chans.shutdown()
     mt.shutdown(deadline)
     return 0
 

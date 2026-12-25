@@ -60,10 +60,18 @@ def reach_runtime(rt):
         if x["hash"].startswith("00000000FEED"): x["at"] = int(time.time())
     if not OFF: rt["network"] = _col.snapshot(NETCFG)
     else: rt["network"] = {"settings": {"net_source": "off"}, "state": "off"}
-    rt["reach"] = REACH.snapshot(_col.live_hops()); return rt
+    rt["channels"] = CHAN.snapshot(); rt["reach"] = REACH.snapshot(_col.live_hops()); return rt
 GRP = ['112bf9921f44c6cfdd089f67352929deb5eb2b', 'd9b4009e3cf004c20fd4d00af259a0c73a5dc22a647ac92e8817cdbc93815bad91e705', '86a4cdbb4c4a9b0b21d6a78ff9af97d2210a8a']
 BULK = [dict(pkt(i), timestamp=now - i * 14, length={4: 130, 5: 60, 2: 50}.get(pkt(i)["type"], 20), rx_radio_id="r0", packet_hash="%016X" % (i // 2), payload=GRP[i // 2 % 5 % 3]) for i in range(9000)]
 for x in BULK: x["length"] = {4: 130, 5: 60, 2: 50}.get(x["type"], 20)
+# Channels: the real reader on a small database made from the same packets (REACH_OFF=1 has none, so the page asks the API)
+import pathlib, sqlite3, tempfile
+import hoptics_scope_chan as hc
+_root = pathlib.Path(tempfile.mkdtemp()); (_root / 'p' / 'x' / 'data').mkdir(parents=True); NAMES = {}
+if not OFF:
+    _db = sqlite3.connect(_root / 'repeater.db'); _db.execute('CREATE TABLE packets (id INTEGER PRIMARY KEY, timestamp REAL, type INTEGER, route INTEGER, packet_hash TEXT, payload TEXT, original_path TEXT)')
+    _db.executemany('INSERT INTO packets (timestamp, type, route, packet_hash, payload, original_path) VALUES (?,?,?,?,?,?)', [(x["timestamp"], x["type"], x["route"], x["packet_hash"], x["payload"], x.get("original_path")) for x in reversed(BULK)]); _db.commit(); _db.close()
+CHAN = hc.Channels(str(_root / 'p' / 'x' / 'data'), {}); CHAN.start()
 CHANGES = [{"id": "c1", "t": now - 3 * 86400 - 900, "text": "New 8 dBi antenna <b>on the roof</b>"}, {"id": "c2", "t": now - 3600, "text": "Swapped the coax"}]
 class H(SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -88,7 +96,7 @@ class H(SimpleHTTPRequestHandler):
             rt['network'] = NETSNAP; return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': rt}})
         if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': reach_runtime({'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]})}})
         if p == '/api/plugins/settings' and DATA: return self.j({'success': True, 'data': {'config': live_config()}})
-        if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine'], 'changes': CHANGES}}})
+        if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine'], 'changes': CHANGES, **NAMES}}})
         if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
         if p == '/api/recent_packets' and 'limit=1000' in q: return self.j(sorted(SENT, key=lambda x: -x['timestamp']))
         if p == '/api/recent_packets': return self.j([dict(pkt(i), packet_hash=NETSNAP['recent'][i]['hash'].lower()) if i < 12 else pkt(i) for i in range(120)])
@@ -114,7 +122,7 @@ class H2(H):
             t = json.loads(b); time.sleep(.6)
             if len(t['path']) == 1 and t['path'][0] == CODES[1]: return self.j({"success": False, "error": "Trace timeout after 13s"})
             return self.j({"success": True, "data": {"path": ["0x5e29"] + ["0x" + c.lower() for c in t['path']] + ["0x5e29"], "path_snrs": [(30 - 9 * i) & 255 for i in range(len(t['path']))], "snr_db": 6.5, "rtt_ms": 2210.4}})
-        if self.path.startswith('/api/plugins/settings'): REACH.ask(hr.ask_config(json.loads(b).get('config')))
+        if self.path.startswith('/api/plugins/settings'): cf = json.loads(b).get('config') or {}; REACH.ask(hr.ask_config(cf)); NAMES.update({k: v for k, v in cf.items() if k in ('chan_names', 'chan_own')}); CHAN.names(NAMES)
         if self.path.startswith('/api/send_advert'): FAKE.advert(ME, 'Bluffs <b>G3</b>', LAT, LON)
         self.j({'success': True})
 
