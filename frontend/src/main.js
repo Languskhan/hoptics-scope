@@ -1,6 +1,6 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
 import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
-import { snrLimit, GOOD_DB, FAIR_DB, dropInfo, dropCounts, notPassed, pathStory, HELP, CHECKED } from './facts.js';
+import { snrLimit, GOOD_DB, FAIR_DB, dropInfo, whereWent, pathStory, HELP, CHECKED } from './facts.js';
 import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
@@ -180,7 +180,7 @@ const W = {
   heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(st?.rx_per_hour), sparkVals: sv(m1, 'rx_count'), sub: 'Packets this repeater received', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet the radio decoded, including ones it chose not to repeat.') })) },
   fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') })) },
   drops: { title: 'Not passed on', desc: 'Share of packets your repeater could have passed on and didn\'t. Copies and packets on other routes are left out.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1, p24 }) => {
-    const { total, lost, look } = notPassed(p24);
+    const { yours: total, lost, look } = whereWent(p24);
     return tile({ label: 'Not passed on', value: total ? num((lost / total) * 100, 1) : '—', unit: '%', tone: look ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: look || (p24 ? `${num(lost)} of ${num(total)} that were yours to pass on, 24h` : '24 hours'), onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Everything not passed on, copies included. Most drops are copies of packets already sent, which is healthy. "Where packets went" on the deck shows the reasons.') }); }) },
   signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: m1 ? linkQuality(avgOf(sv(m1, 'avg_snr'))).tone : 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa reads signals below 0 dB. How far below depends on your spreading factor: see Help.', ' dB') })) },
   neigh: { title: 'Direct neighbours', desc: 'Repeaters your repeater has heard directly, how many passed it packets in the last day, and how many nodes it knows in all.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb }) => tile({ label: 'Direct neighbours', value: num(direct(nb).length), tone: 'c1', sub: `${state.links ? `${num(direct(nb).filter((n) => n.lately).length)} passed you packets in the last day · ` : ''}${num(nb.length)} nodes known`, onClick: () => go('nodes') })) },
@@ -204,10 +204,9 @@ const W = {
     pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
   why: { title: 'Where packets went', desc: 'Forwarded or dropped, and why, 24 hours: a flow or bars.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => {
     const st = styled('why', [['flow', 'Flow'], ['bars', 'Bars']], (s) => loader(async () => {
-      const p = await pktStats(24), reasons = dropCounts(p?.drop_reasons).map((d) => ({ label: d.label, value: d.count, onClick: () => dropDrawer(d) }));
-      if (s === 'bars') return reasons.length ? bars(reasons.map((r) => ({ ...r, tone: 'bad' }))) : h('div', { class: 'empty', text: 'Nothing dropped in the last 24 hours' });
-      const total = (p?.packet_types || []).reduce((a, t) => a + (t.count || 0), 0), dropped = reasons.reduce((a, r) => a + r.value, 0);
-      return sankey({ total, forwarded: Math.max(0, total - dropped), reasons });
+      const w = whereWent(await pktStats(24)), reasons = w.reasons.map((d) => ({ label: d.label, value: d.count, onClick: () => dropDrawer(d) }));
+      if (s === 'bars') return reasons.length ? bars(reasons.map((r) => ({ ...r, tone: 'bad' }))) : h('div', { class: 'empty', text: 'Everything was passed on in the last 24 hours' });
+      return sankey({ total: 0, forwarded: w.sent, reasons });
     }));
     el.append(styledCard('Where packets went · 24h', null, st)); } },
   pi: { title: 'Pi health', desc: 'CPU, memory and temperature of the Pi.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const hw = state.hw; const c = card('Pi health', h('span', { class: 'tile-go' }, icon('arrow', 14)),

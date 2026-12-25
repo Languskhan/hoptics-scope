@@ -72,7 +72,7 @@ class H(SimpleHTTPRequestHandler):
         p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
         hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
         Q = dict(x.split('=') for x in q.split('&') if '=' in x)
-        if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], dropped_packets=11200, total_packets=int(hrs * (500 if hrs < 72 else 460)))})
+        if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], dropped_packets=11500, transmitted_packets=6200, total_packets=int(hrs * (500 if hrs < 72 else 460)))})
         if p == '/api/bulk_packets': o, n = int(Q['offset']), int(Q['limit']); return self.j({"success": True, "data": [x for x in BULK if x["timestamp"] >= float(Q['start_timestamp'])][o:o + n]})
         if p == '/api/filtered_packets': return self.j({"success": True, "data": [x for x in BULK if x["type"] == int(Q['type']) and x["timestamp"] >= float(Q['start_timestamp'])]})
         if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "active": i % 3 > 0, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})

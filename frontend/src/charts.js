@@ -223,7 +223,7 @@ export function sankey({ total, forwarded, reasons }) {
   const pct = (v) => `${num((v / total) * 100, 1)}%`;
   const fH = forwarded * k, dY = T + fH + gap2;
   band(x1 + NW, T, x2, T, fH, 'c1', 'Forwarded', [['Packets', num(forwarded)], ['Share', pct(forwarded)]]);
-  band(x1 + NW, T + fH, x2, dY, dropped * k, 'c3', 'Dropped', [['Packets', num(dropped)], ['Share', pct(dropped)]]);
+  band(x1 + NW, T + fH, x2, dY, dropped * k, 'c3', 'Not passed on', [['Packets', num(dropped)], ['Share', pct(dropped)]]);
   let src = dY, y3 = dY, lastLab = -99;
   const labs = [];
   rs.forEach((r) => {
@@ -241,7 +241,7 @@ export function sankey({ total, forwarded, reasons }) {
     h('text', { x: x1 - 10, y: T + (total * k) / 2, class: 'sk-lab', 'text-anchor': 'end' }, h('tspan', { text: 'Heard' })),
     h('text', { x: x1 - 10, y: T + (total * k) / 2 + 18, class: 'sk-v', 'text-anchor': 'end', text: num(total) }),
     h('text', { x: x2, y: T - 8, class: 'sk-lab' }, h('tspan', { text: 'Forwarded ' }), h('tspan', { class: 'sk-v', text: `${num(forwarded)} · ${pct(forwarded)}` })),
-    h('text', { x: x2, y: dY - 8, class: 'sk-lab' }, h('tspan', { text: 'Dropped ' }), h('tspan', { class: 'sk-v', text: `${num(dropped)} · ${pct(dropped)}` })),
+    h('text', { x: x2, y: dY - 8, class: 'sk-lab' }, h('tspan', { text: 'Not passed on ' }), h('tspan', { class: 'sk-v', text: `${num(dropped)} · ${pct(dropped)}` })),
     ...labs);
   wrap.prepend(svg);
   return wrap;

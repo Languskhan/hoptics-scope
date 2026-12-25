@@ -92,7 +92,7 @@ Open **Insights** in the menu. Everything on it comes from your repeater's own r
 | **Channels** | Pick 24h, 3d or 7d. Add a channel name people use near you. | Which hashtag channels are active, how busy they are and how far they come from. Channels Scope can't name show as a code. |
 
 **Good to know**
-- Airtime is worked out from each packet's length and your radio settings, the same way the radio does it. It counts only what your repeater could hear and send.
+- Airtime is worked out from each packet's length and your radio settings, the same way the radio does it. It counts only what your repeater could hear and send. A packet your repeater passes on counts twice, once heard and once sent; openHop's own chart can count those as sent only, so its heard figure is lower.
 - On a very busy repeater, Airtime covers the newest 24,000 packets and says how far back that goes.
 - Before and after shows how well **you hear them**. For how well **they hear you**, use **Reach > Test a node** before and after the change.
 - A neighbour needs at least 20 readings on both sides to count. One neighbour moving can be a change at their end; most of them moving the same way points to yours.

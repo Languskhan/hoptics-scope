@@ -18,17 +18,21 @@ export function signal(snr, sf) {
 }
 
 // Why openHop didn't pass a packet on: every reason in its DropReason list (repeater/engine.py), in plain words.
-// ok: normal on a healthy mesh. An owner's own policy rules can add other reasons, shown as they are.
+// ok: normal on a healthy mesh. ASIDE: also normal, and never yours to pass on in the first place. An owner's own policy rules can add other reasons, shown as they are.
+const ASIDE = 'aside';
 const DROPS = [
-  [/^duplicate/i, 'Already sent (a copy)', true, 'Normal. Several repeaters carry the same packet, and yours ignores copies of one it already handled. This saves airtime.'],
+  [/^handled here$/i, 'Meant for this repeater', ASIDE, 'Normal. The packet was for your repeater or a companion on it, so there was nothing to pass on.'],
+  [/^trace_received/i, 'A trace that ended here', ASIDE, 'Normal. A trace route finished at your repeater.'],
+  [/^tx failed/i, 'Radio couldn\'t send', false, 'Your repeater tried to pass it on and the radio refused. If this keeps happening, check the radio in openHop.'],
+  [/^duplicate/i, 'Already sent (a copy)', ASIDE, 'Normal. Several repeaters carry the same packet, and yours ignores copies of one it already handled. This saves airtime.'],
   [/^max flood hops/i, 'Reached your hop limit', true, 'The packet had already been through as many repeaters as your repeater allows (openHop\'s max flood hops). A higher limit carries packets farther and uses more airtime.'],
   [/^path hop count|^path would exceed|^path too long/i, 'Path is full', true, 'The packet has no room left to list another repeater. The most is 64 repeaters with 1-byte path codes, 32 with 2-byte and 21 with 3-byte.'],
-  [/^direct: not for us/i, 'On a route that skips you', true, 'Normal. The packet is following a set route, and the next repeater on it isn\'t yours.'],
-  [/^direct: no path/i, 'Route already finished', true, 'Normal. The packet was sent straight to its receiver, or had reached the end of its set route.'],
+  [/^direct: not for us/i, 'On a route that skips you', ASIDE, 'Normal. The packet is following a set route, and the next repeater on it isn\'t yours.'],
+  [/^direct: no path/i, 'Route already finished', ASIDE, 'Normal. The packet was sent straight to its receiver, or had reached the end of its set route.'],
   [/^unscoped flood/i, 'No region on it', false, 'Your repeater is set to pass on only packets that carry a region, and this one had none. That is a setting in openHop.'],
   [/^transport code/i, "A region you don't carry", true, 'The packet belongs to a region your repeater isn\'t set to pass on.'],
   [/^flood loop/i, 'Going round in circles', true, 'Your repeater\'s code was already in the packet\'s path too many times, so it stopped a loop. With 1-byte path codes another repeater can share your code, so a few of these are normal.'],
-  [/^marked do not/i, 'Not meant to be passed on', true, 'The packet was handled here, or was marked not to be repeated.'],
+  [/^marked do not/i, 'Not meant to be passed on', ASIDE, 'The packet was handled here, or was marked not to be repeated.'],
   [/^repeat disabled/i, 'Repeating is off', false, 'Your repeater hears packets but is set not to pass them on (monitor mode in openHop). Set its mode to forward to change that.'],
   [/^no tx mode/i, 'Transmitting is off', false, 'Your repeater is set not to transmit at all. Change its mode in openHop to pass packets on.'],
   [/^duty cycle/i, 'Airtime limit reached', false, 'Your repeater had used its share of airtime, so it held this one back. Many countries limit this by law. If it happens often, the mesh is very busy or the limit is set low.'],
@@ -37,19 +41,16 @@ const DROPS = [
 ];
 export function dropInfo(reason) {
   const r = String(reason ?? ''), d = DROPS.find(([re]) => re.test(r));
-  return d ? { label: d[1], ok: d[2], text: d[3] } : { label: r.replace(/_/g, ' ').slice(0, 40) || 'Not given', ok: true, text: 'Your openHop settings or policy rules stopped it.' };
+  return d ? { label: d[1], ok: !!d[2], aside: d[2] === ASIDE, text: d[3] } : { label: r.replace(/_/g, ' ').slice(0, 40) || 'Not given', ok: true, text: 'Your openHop settings or policy rules stopped it.' };
 }
-// openHop's counts, with reasons that mean the same thing (like "Max flood hops limit reached (64/64)") added together
-// Of the packets that were yours to pass on, how many weren't: copies, and packets on routes that skip you, left out.
-export function notPassed(p) {
-  const d = dropCounts(p?.drop_reasons), aside = d.filter((x) => /copy|skips you|already finished/.test(x.label)).reduce((a, x) => a + x.count, 0);
-  const total = Math.max(0, (Number(p?.total_packets) || 0) - aside), lost = Math.max(0, Math.min(total, (Number(p?.dropped_packets) || 0) - aside));
-  return { total, lost, look: d.find((x) => !x.ok && total && x.count / total > 0.05)?.label || '' };
-}
-export function dropCounts(list) {
-  const by = new Map();
-  for (const d of list || []) { const n = Number(d?.count) || 0, i = dropInfo(d?.reason); if (n > 0) { const o = by.get(i.label); if (o) o.count += n; else by.set(i.label, { ...i, count: n }); } }
-  return [...by.values()].sort((a, b) => b.count - a.count);
+// openHop's 24-hour counts -> what was sent, and why the rest wasn't. Reasons that mean the same thing (like "Max flood hops
+// limit reached (64/64)") are added together. Packets openHop gives no reason for are the ones it used itself.
+export function whereWent(p) {
+  const n = (v) => Math.max(0, Number(v) || 0), by = new Map(), list = (p?.drop_reasons || []).filter((d) => n(d?.count));
+  const own = n(p?.dropped_packets) - list.reduce((a, d) => a + n(d.count), 0);
+  for (const d of own > 0 ? [...list, { reason: 'handled here', count: own }] : list) { const i = dropInfo(d.reason), o = by.get(i.label); if (o) o.count += n(d.count); else by.set(i.label, { ...i, count: n(d.count) }); }
+  const reasons = [...by.values()].sort((a, b) => b.count - a.count), sent = n(p?.transmitted_packets), lost = reasons.reduce((a, d) => a + (d.aside ? 0 : d.count), 0), yours = sent + lost;
+  return { sent, reasons, lost, yours, look: reasons.find((d) => !d.ok && d.count / yours > 0.05)?.label || '' };
 }
 
 // Where a packet had been when it was heard. A flood lists the repeaters behind it. A direct packet lists the ones still
