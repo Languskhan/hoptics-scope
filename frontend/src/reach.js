@@ -13,6 +13,7 @@ export function openInReach(hash) { S.tab = 'follow'; S.hash = String(hash || ''
 const server = () => service.st.snap?.reach?.server || '';
 const hostOf = (u) => { try { return new URL(u).host; } catch { return ''; } };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const echoes = (n) => `${num(n)} ${n === 1 ? 'echo' : 'echoes'}`;
 const plural = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
 
 // One question to the service at a time. The page saves it in the plugin's settings and reads the answer from its report.
@@ -57,6 +58,9 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   };
   const minis = (list) => h('div', { class: 'mini-stats' }, list.map(([l, v]) => h('div', { class: 'mini' }, h('span', { text: l }), h('b', { text: v }))));
   const errBox = (t, retry) => h('div', { class: 'verdict t-warn' }, h('b', { text: "That didn't work" }), h('p', { text: t }), retry ? h('button', { class: 'btn ghost sm', type: 'button', onclick: retry, text: 'Try again' }) : null);
+
+  // a loading box that says what it's waiting on once the server is slow
+  const waiting = (what) => { const t = h('p', { class: 'dim' }), box = h('div', { class: 'rc-wait' }, h('div', { class: 'skel' }), t), t0 = Date.now(); const i = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000); if (s > 2 && !box.isConnected) clearInterval(i); else if (s >= 4) t.textContent = `Waiting for ${hostOf(server()) || 'the server'} ${what}. ${s} seconds so far; a busy server can take up to a minute.`; }, 1000); return box; };
 
   // ---------- picking a server: never chosen for anyone ----------
   function serverCard(why) {
@@ -142,7 +146,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   // ---------- follow a packet ----------
   function followTab(box) {
     const my = token, view = h('section', { class: 'card glass' }), list = h('div', { class: 'ptable scroll' });
-    const q = h('input', { class: 'search', placeholder: 'Packet hash (16 characters)', maxlength: 16, 'aria-label': 'Packet hash' });
+    const q = h('input', { class: 'search', placeholder: '16-character hash', maxlength: 16, 'aria-label': 'Packet hash' });
     const show = async (hash, force) => {
       S.hash = hash; paintList();
       const title = (t) => h('header', { class: 'card-h' }, h('h3', { text: t }), h('span', { class: 'mono dim', text: hash.toUpperCase() }));
@@ -156,7 +160,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       const c = S.done.get(hash);
       if (c && !force && Date.now() - c.at < 60000) return draw(c.pk);
       if (!server()) return draw(null);
-      clear(view).append(title('Looking it up'), h('div', { class: 'skel' }));
+      clear(view).append(title('Looking it up'), waiting('to look up this packet'));
       try {
         const r = await ask('packet', { hash }, { live: () => alive() && token === my && S.hash === hash });
         if (!r || token !== my || S.hash !== hash) return;
@@ -167,12 +171,13 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     function paintList() {
       const rows = S.log.slice(0, 60);
       clear(list).append(...(rows.length ? rows.map((e) => h('button', { class: `prow rc-row${e.hash.toLowerCase() === S.hash ? ' on' : ''}`, type: 'button', onclick: () => show(e.hash.toLowerCase()) },
-        h('span', { class: 'mono dim', text: clock(e.t, false) }), h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[e.type] || 'raw'}`, text: typeName(e.type) })), h('span', { text: e.to.length ? plural(e.to.length, 'pickup') : 'No echo' }))) : [h('div', { class: 'empty', text: 'Nothing passed on yet. Packets show here as your repeater sends them.' })]));
+        h('span', { class: 'mono dim', text: clock(e.t, false) }), h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[e.type] || 'raw'}`, text: typeName(e.type) })), h('span', { class: e.to.length ? '' : 'rc-none', text: e.to.length ? echoes(e.to.length) : 'no echo' }))) : [h('div', { class: 'empty', text: 'Nothing passed on yet. Packets show here as your repeater sends them.' })]));
     }
     const goHash = () => { const v = q.value.trim().toLowerCase(); if (/^[0-9a-f]{16}$/.test(v)) show(v); else { q.focus(); q.select(); } };
     q.addEventListener('keydown', (e) => { if (e.key === 'Enter') goHash(); });
     box.append(h('div', { class: 'rc-grid' }, view, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Packets you sent on' }), h('span', { class: 'muted', text: 'Tap one to follow it' })),
-      h('div', { class: 'row gap' }, q, h('button', { class: 'btn ghost', type: 'button', onclick: goHash, text: 'Follow' })), list)));
+      h('div', { class: 'row gap' }, q, h('button', { class: 'btn ghost', type: 'button', onclick: goHash, text: 'Follow' })), list,
+      h('p', { class: 'fine', text: 'An echo is your repeater hearing another one pass your packet on. No echo is normal and doesn\'t mean it was lost: tap it to see who got it.' }))));
     clear(view).append(h('div', { class: 'skel' }));
     loadPackets().then(() => {
       if (token !== my) return;
@@ -271,7 +276,15 @@ export function reachView(root, { drawer, go, nodes, stats }) {
         finish();
       } catch (e) { if (live()) { un(); clearInterval(tm); finish(e.message); } }
     }
-    paintForm();
+    // before the first test: what the answer will hold, and how past tests went
+    const intro = () => {
+      const old = Object.entries(past()).map(([name, l]) => [name, Array.isArray(l) ? l.at(-1) : null]).filter(([, x]) => x && Number.isFinite(x.t)).sort((a, b) => b[1].t - a[1].t).slice(0, 5);
+      clear(out).append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: "What you'll get" })),
+        h('div', { class: 'rc-get' }, [['A plain answer', 'Working well, getting out, barely getting out, or nobody heard it, and what to try next.'], ['Who heard it', 'Every radio that heard it directly, with distance and signal.'], ['How far it went', 'The repeaters that passed it on, replayed on the map.'], ['Better or worse', 'Change the antenna or the spot, test again, and see the difference.']].map(([t, d]) => h('div', null, h('b', { text: t }), h('span', { text: d })))),
+        h('p', { class: 'fine', text: 'It takes up to 2 minutes, and sends at most one advert.' })),
+        old.length ? h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Last tests' }), h('span', { class: 'muted', text: 'Kept in this browser' })), h('div', { class: 'ptable' }, old.map(([name, x]) => h('div', { class: 'prow rc-old' }, h('span', { text: name }), h('span', { class: 'dim', text: ago(x.t) }), h('span', { text: `${num(x.direct)} direct · ${plural(+x.repeats || 0, 'repeater')}${Number.isFinite(x.km) ? ` · ${dist(x.km)}` : ''}` }))))) : '');
+    };
+    paintForm(); intro();
     box.append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Is this node getting out?' }), seg), form, h('div', { class: 'row gap rc-go' }, start)), out);
     if (!server()) box.append(serverCard('Without a server, a test only shows what your own repeater hears. A server shows everyone who heard the node.'));
     return () => { run += 1; };
@@ -288,9 +301,9 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   function linksTab(box) {
     const my = token, live = () => alive() && token === my, view = h('div', { class: 'view' });
     if (!server()) { box.append(serverCard('This page needs a server: it counts what observers across your region reported over the last few days.')); return null; }
-    const q = h('input', { class: 'search', maxlength: 40, placeholder: 'Check another node by name', 'aria-label': 'Node name' });
+    const q = h('input', { class: 'search', maxlength: 40, placeholder: 'Another node\'s name', 'aria-label': 'Node name' });
     const load = async (node, force) => {
-      clear(view).append(h('div', { class: 'skel' }));
+      clear(view).append(waiting('to add up the links'));
       try {
         const n = node || await whoAmI(live); if (!n) return;
         let c = S.links.get(n.key);
@@ -300,7 +313,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     };
     const find = async () => {
       const v = q.value.trim(); if (v.length < 2) { q.focus(); return; }
-      clear(view).append(h('div', { class: 'skel' }));
+      clear(view).append(waiting('to find that node'));
       try { const r = await ask('find', { q: v }, { live }); if (!r || !live()) return; if (r.nodes.length === 1) { load(r.nodes[0]); return; }
         clear(view).append(h('section', { class: 'card glass' }, r.nodes.length ? h('div', { class: 'ptable' }, r.nodes.map((n) => h('button', { class: 'prow rc-near', type: 'button', onclick: () => load(n) }, h('span', { text: n.name || 'No name' }), h('span', { class: 'mono dim', text: n.key.slice(0, 8) }), h('span', { class: 'dim', text: n.role })))) : h('div', { class: 'empty', text: 'No node with that name on this server.' })));
       } catch (e) { if (live()) clear(view).append(errBox(e.message, find)); }
@@ -309,15 +322,15 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     function draw(n, r, mine) {
       const at = placed(n) ? n : mine ? home() : null, L = r.links.map((l) => ({ ...l, km: kmBetween(at, l) })), who = mine ? 'you' : n.name;
       const far = L.filter((l) => l.they && l.km != null).sort((a, b) => b.km - a.km)[0], top = Math.max(10, ...L.map((l) => Math.max(l.we, l.they)));
-      const w = (v) => ({ width: `${v ? Math.max(3, (Math.log10(v + 1) / Math.log10(top + 1)) * 66) : 0}%` });
-      const lk = (l) => { const odd = Math.max(l.we, l.they) >= 20 && Math.max(l.we, l.they) >= 5 * Math.max(1, Math.min(l.we, l.they)); return h('div', { class: 'rc-lk' }, h('div', { class: 'l' }, h('i', { style: w(l.they) }), num(l.they)), h('div', { class: `n${odd ? ' t-warn' : ''}` }, l.name || l.key, h('small', { text: l.km == null ? 'no location' : dist(l.km) })), h('div', { class: 'r' }, h('i', { style: w(l.we) }), num(l.we))); };
+      const w = (v) => ({ width: `${v ? Math.max(1.5, (v / top) * 66) : 0}%` });
+      const lk = (l) => { const quiet = l.obs && !l.we && l.they, odd = !quiet && Math.max(l.we, l.they) >= 20 && Math.max(l.we, l.they) >= 5 * Math.max(1, Math.min(l.we, l.they)); return h('div', { class: 'rc-lk' }, h('div', { class: 'l' }, h('i', { style: w(l.they) }), num(l.they)), h('div', { class: `n${odd ? ' t-warn' : ''}` }, l.name || l.key, h('small', { text: `${quiet ? 'observer · ' : ''}${l.km == null ? 'no location' : dist(l.km)}` })), h('div', { class: 'r' }, quiet ? h('span', { class: 'rc-none', title: 'An observer that reports what it hears. No repeat from it was seen in this time, so there is nothing to count.', text: 'listening only' }) : [h('i', { style: w(l.we) }), num(l.we)])); };
       clear(view).append(
         r.known ? '' : h('div', { class: 'verdict t-warn' }, h('b', { text: "This node's path code isn't unique here" }), h('p', { text: 'Its links can\'t be told apart from another node\'s, so none are counted.' })),
         minis([['Links', num(L.length + r.more)], ['Both ways', num(L.filter((l) => l.we && l.they).length)], ['Farthest that heard', far ? dist(far.km) : '—'], ['Observers in range', num(r.direct.length)]]),
         h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: r.days === 1 ? 'Last 24 hours' : `Last ${r.days} days` }), h('span', { class: 'muted', text: r.partial ? 'Busy node: a partial count' : hostOf(server()) })),
           h('div', { class: 'rc-lk head' }, h('div', { class: 'l', text: `They heard ${who}` }), h('div', { class: 'n', text: 'Repeater' }), h('div', { class: 'r', text: mine ? 'You heard them' : 'It heard them' })),
           h('div', { class: 'rc-links scroll' }, L.length ? L.map(lk) : h('div', { class: 'empty', text: 'No links reported yet.' })),
-          h('p', { class: 'fine', text: "Orange: one side is heard at least five times more than the other. That's a place to look, not proof of a fault, because traffic doesn't flow evenly." })),
+          h('p', { class: 'fine', text: "Listening only: an observer that wasn't seen repeating anything in this time, so there's nothing to hear back. Orange: one side is heard at least five times more than the other. That's a place to look, not proof of a fault, because traffic doesn't flow evenly." })),
         h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Which way the signal gets out' })), at ? rose(L, at) : h('div', { class: 'empty', text: 'Needs a location set on the node.' }),
           h('p', { class: 'fine', text: 'The farthest repeater that heard it directly, by direction. A short wedge can mean blocked terrain, or just no repeaters out there.' }))));
     }
@@ -349,12 +362,12 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       const L = S.log, got = L.filter((e) => e.to.length), far = [...got].filter((e) => e.km != null).sort((a, b) => b.km - a.km)[0], tally = new Map();
       got.forEach((e) => e.to.forEach((x) => { const t = tally.get(x.name) || { ...x, c: 0 }; t.c += 1; t.guess = t.guess && x.guess; tally.set(x.name, t); }));
       const who = [...tally.values()].sort((a, b) => b.c - a.c).slice(0, 8), top = who[0]?.c || 1;
-      const list = view.querySelector('.scroll'), y = list?.scrollTop || 0;
-      clear(view).append(minis([['Flood packets sent', num(L.length)], ['Echo heard', L.length ? `${Math.round((got.length / L.length) * 100)}%` : '—'], ['Repeaters each time', got.length ? num(got.reduce((a, e) => a + e.to.length, 0) / got.length, 1) : '—'], ['Farthest pickup', far ? dist(far.km) : '—']]),
-        h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: L.length ? `Since ${clock(L.at(-1).t, false)}` : 'Sent packets' }), h('button', { class: 'btn ghost sm', type: 'button', disabled: !L.length, onclick: csv, text: 'Download CSV' })),
-          h('div', { class: 'ptable scroll rc-log' }, L.length ? L.slice(0, 300).map((e) => h('button', { class: 'prow rc-tx', type: 'button', onclick: () => { S.hash = e.hash.toLowerCase(); S.tab = 'follow'; paint(); } },
-            h('span', { class: 'mono dim', text: clock(e.t) }), h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[e.type] || 'raw'}`, text: typeName(e.type) })), h('span', { text: e.to.length ? e.to.map((x) => x.name + (x.guess ? '?' : '')).join(', ') : 'No echo heard' }), h('span', { class: 'mono', text: e.km == null ? '' : dist(e.km) }))) : h('div', { class: 'empty', text: 'Nothing sent yet.' }))),
-        h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Who picks you up most' })), who.length ? h('div', { class: 'rc-who' }, who.map((x) => h('div', null, h('span', { text: x.name + (x.guess ? '?' : '') }), h('span', { class: 'mono dim', text: `${num(x.c)} · ${x.km == null ? 'no location' : dist(x.km)}` }), h('i', { style: { width: `${(x.c / top) * 100}%` } })))) : h('div', { class: 'empty', text: 'No echoes yet.' }),
+      const list = view.querySelector('.scroll'), y = list?.scrollTop || 0, rows = S.only ? got : L;
+      clear(view).append(minis([['Flood packets sent', num(L.length)], ['Echo heard', L.length ? `${Math.round((got.length / L.length) * 100)}%` : '—'], ['Echoes each time', got.length ? num(got.reduce((a, e) => a + e.to.length, 0) / got.length, 1) : '—'], ['Farthest echo', far ? dist(far.km) : '—']]),
+        h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: L.length ? `Since ${clock(L.at(-1).t, false)}` : 'Sent packets' }), h('div', { class: 'row gap' }, h('div', { class: 'seg' }, [[false, 'All'], [true, 'Only echoes']].map(([v, l]) => h('button', { type: 'button', class: !!S.only === v ? 'on' : '', 'aria-pressed': String(!!S.only === v), text: l, onclick: () => { S.only = v; draw(); } }))), h('button', { class: 'btn ghost sm', type: 'button', disabled: !L.length, onclick: csv, text: 'Download CSV' }))),
+          h('div', { class: 'ptable scroll rc-log' }, rows.length ? rows.slice(0, 300).map((e) => h('button', { class: 'prow rc-tx', type: 'button', onclick: () => { S.hash = e.hash.toLowerCase(); S.tab = 'follow'; paint(); } },
+            h('span', { class: 'mono dim', text: clock(e.t) }), h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[e.type] || 'raw'}`, text: typeName(e.type) })), h('span', { class: e.to.length ? 'rc-names' : 'rc-none', text: e.to.length ? e.to.map((x) => x.name + (x.guess ? '?' : '')).join(', ') : 'no echo' }), h('span', { class: 'mono', text: e.km == null ? '' : dist(e.km) }))) : h('div', { class: 'empty', text: L.length ? 'No echoes heard yet.' : 'Nothing sent yet.' }))),
+        h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Who echoes you most' })), who.length ? h('div', { class: 'rc-who' }, who.map((x) => h('div', null, h('span', { text: x.name + (x.guess ? '?' : '') }), h('span', { class: 'mono dim', text: `${num(x.c)} · ${x.km == null ? 'no location' : dist(x.km)}` }), h('i', { style: { width: `${(x.c / top) * 100}%` } })))) : h('div', { class: 'empty', text: 'No echoes yet.' }),
           h('p', { class: 'fine', text: 'From your repeater\'s own log, no server needed: it hears the next repeater pass your packet on. "No echo" doesn\'t mean nobody got it, only that your repeater didn\'t hear it repeated. A ? marks a likely guess.' }))));
       const l2 = view.querySelector('.scroll'); if (l2) l2.scrollTop = y;
     };

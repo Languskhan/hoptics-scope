@@ -109,6 +109,10 @@ for h, reg in (("FAR", "SFO"), ("HOME", "SMF"), ("FAR2", "SFO")): cz.add({**it, 
 z = cz.snapshot(cfg); assert [(x["hash"], x["near"]) for x in z["live"]] == [("HOME", True), ("FAR2", False), ("FAR", False)] and z["reports"] == 1 and z["filtered"] == 2 and len(z["recent"]) == 1, z["live"]
 for i in range(300): cz.add({**it, "hash": f"H{i}", "path": ["AAAA"], "region": "SFO"}, {"SMF"})
 assert len(cz.spread) == n.MAX_SPREAD and len(cz.snapshot(cfg)["live"]) == n.LIVE_TREES
+# links say which ends are observers, so the page can explain a 0
+w, _ = make(Fake().fetch); k = ask(w, kind="links", key=ME)["links"]
+with w.col.lock: w.col.directory[k[3]["key"]] = {"region": "SMF", "name": "x", "lat": None, "lon": None}
+k2 = ask(w, kind="links", key=ME)["links"]; assert k2[3]["obs"] is True and sum(l["obs"] for l in k2) <= sum(l["obs"] for l in k) + 1; w.shutdown()
 # a server too slow to add up 3 days is asked for 1
 def slow(u):
     if "days=3" in u: raise TimeoutError()

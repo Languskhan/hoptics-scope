@@ -320,7 +320,11 @@ class Reach(threading.Thread):
                         raise
             if r is None:
                 raise ReachError("This server doesn't know that node yet.")
-            self._put(a, **parse_links(r, days))
+            out = parse_links(r, days)
+            with self.col.lock:                   # which of them are observers, from the server's observer list
+                for l in out["links"]:
+                    l["obs"] = l["key"] in self.col.directory
+            self._put(a, **out)
         elif a["kind"] == "find":
             self._put(a, nodes=self.find(a["q"]))
         else:

@@ -44,7 +44,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   const sf = radio?.spreading_factor || 9, bw = radio?.bandwidth || 62500, cr = radio?.coding_rate || 5;
   const ribbonLen = Math.min(140, 22 * 2 ** ((sf - 6) / 2));     // longer for higher SF
   const amp = 4 + Math.min(6, bw / 50000);                       // wider sweep for wider BW
-  chip.append(h('b', { text: 'LoRa chirp · your settings' }), h('span', { text: `SF${sf} · ${bw / 1000} kHz · CR 4/${cr}` }), h('span', { text: 'Dotted trail = likely route (short hop code matched more than one repeater)' }));
+  chip.append(`SF${sf} · ${bw / 1000} kHz · CR 4/${cr}`); chip.title = 'Your radio settings, which shape the chirps';
 
   const fading = new Set();                          // trails still fading out
   function draw() {
@@ -58,11 +58,11 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     for (const n of located) {
       const [x, y] = P(n.lat, n.lon);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-      const lq = linkQuality(n.snr);
-      gNodes.append(h('g', { class: `dm-node t-${lq.tone}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
+      const lq = linkQuality(n.snr), s = lq.tone === 'mute' && !n.zero && !n.mt && z < 11 ? 0.6 : 1;   // nodes with no signal reading stay small until you zoom in
+      gNodes.append(h('g', { class: `dm-node t-${lq.tone}${s < 1 ? ' far' : ''}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
         n.zero ? h('circle', { cx: x, cy: y, r: 10, class: 'dm-halo' }) : null,
         n.mt ? h('polygon', { points: `${x},${y - 6} ${x + 5.5},${y + 4} ${x - 5.5},${y + 4}`, class: 'dm-dot dm-mt' })
-          : n.repeater ? h('rect', { x: x - 5, y: y - 5, width: 10, height: 10, rx: 2.5, class: 'dm-dot', transform: `rotate(45 ${x} ${y})` }) : h('circle', { cx: x, cy: y, r: 4, class: 'dm-dot' }),
+          : n.repeater ? h('rect', { x: x - 5 * s, y: y - 5 * s, width: 10 * s, height: 10 * s, rx: 2.5 * s, class: 'dm-dot', transform: `rotate(45 ${x} ${y})` }) : h('circle', { cx: x, cy: y, r: 4 * s, class: 'dm-dot' }),
         z >= 12 ? h('text', { x: x + 9, y: y + 4, class: 'dm-lab', text: n.name }) : null,
         h('title', { text: `${n.name} · ${n.snr ?? '?'} dB` })));
     }
@@ -185,7 +185,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     for (let i = active.length - 1; i >= 0; i--) {
       const a = active[i], k = (now - a.t0) / a.segMs, seg = Math.floor(k);
       if (k < 0) continue;
-      if (seg >= a.chain.length - 1) { if (a.el && (a.net || a.tone === 'sent')) { const el = a.el; el.classList.add('left'); fading.add(el); setTimeout(() => { el.remove(); fading.delete(el); }, 5000); } else a.el?.remove(); active.splice(i, 1); if (a.net) netN -= 1; const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
+      if (seg >= a.chain.length - 1) { if (a.el && (a.net || a.tone === 'sent')) { const el = a.el; el.classList.add('left'); fading.add(el); setTimeout(() => { el.remove(); fading.delete(el); }, 7000); } else a.el?.remove(); active.splice(i, 1); if (a.net) netN -= 1; const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
       if (seg !== a.seg && seg > 0) { const hop = a.chain[seg]; ring(hop[0], hop[1], a.tone); }
       a.seg = seg;
       const [x1, y1] = P(...a.chain[seg]), [x2, y2] = P(...a.chain[seg + 1]);
