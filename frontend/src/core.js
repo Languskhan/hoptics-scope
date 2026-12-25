@@ -2,6 +2,7 @@
 // Security: every piece of mesh/radio text is set with textContent, never innerHTML.
 
 import { signal } from './facts.js';
+import { Minutes } from './counts.js';
 
 export const PLUGIN_ID = 'hoptics.scope';
 const TOKEN_KEY = 'pymc_jwt_token';      // set by the openHop dashboard login
@@ -145,6 +146,9 @@ export async function api(path, { method = 'GET', body, timeout = 12000 } = {}) 
   } finally { clearTimeout(timer); }
 }
 
+// Packets a minute, counted from openHop's stored packets and shared by every page.
+export const minutes = new Minutes((from, to, limit) => api(`/api/airtime_data?start_timestamp=${from}&end_timestamp=${to}&limit=${limit}`, { timeout: 45000 }));
+
 // openHop replaces the plugin's settings whole, so merge a change into what is saved (alerts, network,
 // Meshtastic and the shared dashboard layout all live there). Saves run one at a time so two quick
 // changes can't overwrite each other. restart:false keeps the service running (used for chat sends).
@@ -245,7 +249,7 @@ export const feed = (() => {
     if (ws && ws.readyState <= 1) return;
     setStatus(tries ? 'reconnecting' : 'connecting');
     ws = new WebSocket(wsUrl('/ws/packets', { token: t, client_id: clientId() }));
-    ws.onopen = () => { tries = 0; lastMsg = Date.now(); setStatus('live'); };
+    ws.onopen = () => { if (lastMsg) seed(); tries = 0; lastMsg = Date.now(); setStatus('live'); };
     ws.onmessage = (ev) => {
       lastMsg = Date.now();
       if (typeof ev.data !== 'string' || ev.data.length > 65536) return;
@@ -268,7 +272,9 @@ export const feed = (() => {
   async function seed() {
     try {
       const list = await api('/api/recent_packets?limit=200');
-      if (Array.isArray(list)) { state.packets = list.slice(0, MAX_PACKETS); bus.emit('seed'); }
+      if (!Array.isArray(list)) return;            // add what the live feed missed (first load, or while it was cut off), never twice
+      const id = (p) => `${p.packet_hash}|${Math.round(p.timestamp * 100)}|${p.transmitted ? 1 : 0}`, have = new Set(state.packets.map(id));
+      state.packets = [...state.packets, ...list.filter((p) => p && !have.has(id(p)))].sort((a, b) => b.timestamp - a.timestamp).slice(0, MAX_PACKETS); bus.emit('seed');
     } catch { /* live feed will fill it */ }
   }
   return { state, on: bus.on, connect, seed };

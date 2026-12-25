@@ -1,6 +1,6 @@
 // Hoptics Insights — the page: what uses the airtime, whether a change helped, and the channels heard nearby.
 // Everything is read from this repeater's own records. Nothing here transmits.
-import { h, clear, api, saveConfig, service, prefs, randomId, typeName, PAYLOAD_KEY, num, ago, clock } from './core.js';
+import { h, clear, api, minutes, saveConfig, service, prefs, randomId, typeName, PAYLOAD_KEY, num, ago, clock } from './core.js';
 import { timeChart } from './charts.js';
 import { pathOf } from './reachlib.js';
 import { airTally, airSum, changeWindow, sides, compare, mergePeers, median, channelsHeard, tidyChannel, KNOWN, DAY } from './insightlib.js';
@@ -126,16 +126,17 @@ export function insightsView(root, { stats, neighbours }) {
       const N = ((await api(`/api/noise_floor_history?hours=${hours}`, { timeout: 45000 }))?.history || []).filter((p) => Number.isFinite(p?.noise_floor_dbm));
       if (!still()) return null;
       const noise = { before: median(N.filter((p) => p.timestamp >= w.from && p.timestamp < x.t).map((p) => p.noise_floor_dbm)), after: median(N.filter((p) => p.timestamp > x.t && p.timestamp <= w.to).map((p) => p.noise_floor_dbm)) };
-      const count = async (t) => { const hh = Math.round((now - t) / 3600); return hh < 1 ? 0 : Number((await api(`/api/packet_stats?hours=${hh}`, { timeout: 30000 }))?.total_packets) || 0; };
-      const c0 = await count(w.from), c1 = await count(x.t), c2 = await count(w.to);
-      return { r: compare(mergePeers(peers), noise), noise, heard: { before: (c0 - c1) / w.days, after: (c1 - c2) / w.days } };
+      const c0 = await minutes.between(w.from, x.t), c1 = await minutes.between(x.t, w.to);
+      if (!still()) return null;
+      const day = (n) => (n == null ? null : n / w.days);
+      return { r: compare(mergePeers(peers), noise), noise, heard: { before: day(c0), after: day(c1) } };
     }
     function draw(x, w, { r, noise, heard }) {
       const d1 = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${num(Math.abs(v), 1)} dB`, order = { both: 0, new: 1, lost: 2, few: 3 };
       const word = r.d == null ? 'It needs at least 20 readings from two or more of the same neighbours on both sides of the change.' : `Your usual neighbours come in ${Math.abs(r.d) < 0.05 ? 'at the same strength' : `${num(Math.abs(r.d), 1)} dB ${r.d > 0 ? 'stronger' : 'weaker'}`} (middle of ${num(r.both)}).`;
       clear(out).append(card(x.text, h('span', { class: 'muted', text: `${w.days === 1 ? '1 day' : `${w.days} days`} each side of ${when(x.t)}` }),
         h('div', { class: `verdict t-${r.tone}` }, h('b', { text: r.title }), h('p', { text: word }), r.noisier != null && r.noisier >= 3 ? h('p', { text: `The noise floor rose ${num(r.noisier, 1)} dB, which can hide weak nodes. Look for something new nearby that makes noise.` }) : null),
-        minis([['Signal change', r.d == null ? '—' : d1(r.d)], ['Noise floor', noise.before == null || noise.after == null ? '—' : `${num(noise.before)} → ${num(noise.after)} dBm`], ['Packets a day', heard.before > 0 ? `${num(heard.before)} → ${num(heard.after)}` : num(heard.after)], ['New / not heard since', `${num(r.fresh)} / ${num(r.lost)}`]], 'in-two'),
+        minis([['Signal change', r.d == null ? '—' : d1(r.d)], ['Noise floor', noise.before == null || noise.after == null ? '—' : `${num(noise.before)} → ${num(noise.after)} dBm`], ['Packets a day', `${num(heard.before)} → ${num(heard.after)}`], ['New / not heard since', `${num(r.fresh)} / ${num(r.lost)}`]], 'in-two'),
         h('div', { class: 'in-cmp' }, h('div', { class: 'in-row head' }, h('span', { text: 'Neighbour' }), h('span', { text: 'Before' }), h('span', { text: 'After' }), h('span', { text: 'Change' })),
           [...r.rows].sort((a, b) => order[a.state] - order[b.state] || (b.d ?? 0) - (a.d ?? 0)).map((p) => h('div', { class: 'in-row' }, h('span', { text: p.name + (p.guess ? ' ?' : '') }), h('span', { class: 'mono dim', text: snr(p.before.snr) }), h('span', { class: 'mono', text: snr(p.after.snr) }),
             h('span', { class: `mono ${p.d == null ? 'rc-none' : p.d >= 1.5 ? 't-good' : p.d <= -1.5 ? 't-warn' : ''}`, text: p.d != null ? d1(p.d) : { new: 'new', lost: 'not heard', few: 'too few' }[p.state] })))),

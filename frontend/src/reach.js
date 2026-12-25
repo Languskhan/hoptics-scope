@@ -80,9 +80,9 @@ export function reachView(root, { drawer, go, nodes, stats }) {
 
   // ---------- the packet log ----------
   async function loadPackets(force) {
-    if (!S.packets || force) {
+    if (!S.packets || force || Date.now() - (S.readAt || 0) > 600000) {      // read again after a while: the live feed only holds so many
       const l = await api('/api/recent_packets?limit=1000', { timeout: 30000 });
-      S.packets = Array.isArray(l) ? l : [];
+      S.packets = Array.isArray(l) ? l : []; S.readAt = Date.now();
     }
     const has = new Set(S.packets.map((p) => `${p.packet_hash}|${p.timestamp}`));
     S.packets = [...feed.state.packets.filter((p) => !has.has(`${p.packet_hash}|${p.timestamp}`)), ...S.packets].slice(0, 2500);

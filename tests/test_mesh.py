@@ -297,4 +297,14 @@ except m.LinkError as e:
     assert "in use by" in str(e), e
 holder.kill(); os.close(fd)
 print("5c. a USB port that another program has open is refused (protects the repeater's own radio)")
+# the 24-hour health history survives a restart, keeps to one reading per 5 minutes, and is never mixed between nodes
+import tempfile as _tf
+_d = _tf.mkdtemp(); _c = m.mt_config({}); a = m.Mesh(_c, _d); a.my = {"num": 7}; a.nodes[7] = {"bat": 90, "cu": 1.5, "au": 0.5}; _t = __import__("time").time()
+for k in range(5): a._sample(_t - 90000 + k * 300)
+for k in range(12): a._sample(_t - 3600 + k * 300); a._sample(_t - 3600 + k * 300 + 20)
+assert len(a.hist) == 12, len(a.hist)
+a.save(force=True); b = m.Mesh(_c, _d); assert list(b.hist) == list(a.hist) and b.hist_node == 7
+b.my = {"num": 8}; b.nodes[8] = {"bat": 50}; b._sample(_t); assert len(b.hist) == 1 and b.hist_node == 8
+json.dump({"msgs": [], "done": [], "hist": [[1], "x", [_t, "a", 1, 1], [_t + 9e9, 1, 1, 1], [None, 1, 1, 1], [_t - 60, 5, None, True]], "hist_node": "z"}, open(os.path.join(_d, "mt_messages.json"), "w")); assert not m.Mesh(_c, _d).hist
+
 print("mesh tests passed")

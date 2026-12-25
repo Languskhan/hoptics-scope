@@ -1,5 +1,5 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, minutes, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
 import { snrLimit, GOOD_DB, FAIR_DB, dropInfo, whereWent, pathStory, HELP, CHECKED } from './facts.js';
 import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
@@ -7,6 +7,7 @@ import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
 import { reachView, openInReach } from './reach.js';
 import { insightsView } from './insights.js';
+import { airtimeMs } from './insightlib.js';
 import { mt, mtSf, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
@@ -35,11 +36,15 @@ async function cached(key, fn, ttl = 30000) {
   if (age < ttl * 10) { load().catch(() => {}); return c.v; }   // draw now from the last data; fresh data is ready for the next refresh
   return load();
 }
-const metrics = (hours) => cached(`m${hours}`, () => api(`/api/metrics_graph_data?hours=${hours}`));
+// Counts come from the stored packets (see counts.js); openHop's series is used only for signal, where a minute with no packet reads 0.
+const metrics = (hours) => cached(`m${hours}`, async () => {
+  const [c, m] = await Promise.all([minutes.last(hours), api(`/api/metrics_graph_data?hours=${hours}&metrics=avg_snr,avg_rssi`).catch((e) => { if (e instanceof AuthError) throw e; return null; })]);
+  return { heard: c.n, sent: c.tx, series: [{ type: 'rx_count', data: c.rx }, { type: 'tx_count', data: c.sent }, { type: 'drop_count', data: c.rest }, ...(m?.series || []).map((s) => ({ ...s, data: s.data.map(([t, v]) => [t, v || null]) }))] };
+});
+const airOf = (p) => p.airtime_ms ?? (p.length ? airtimeMs(p.length, state.stats?.config?.radio) : null);   // stored packets come without it
 const noiseHist = (hours) => cached(`n${hours}`, () => api(`/api/noise_floor_history?hours=${hours}`));
 const noiseStats = (hours) => cached(`ns${hours}`, () => api(`/api/noise_floor_stats?hours=${hours}`));
 const pktStats = (hours) => cached(`p${hours}`, () => api(`/api/packet_stats?hours=${hours}`));
-const routeStats = (hours) => cached(`r${hours}`, () => api(`/api/route_stats?hours=${hours}`));
 const series = (m, type) => m?.series?.find((s) => s.type === type)?.data || [];
 
 // MeshCore's "neighbours" are the repeaters a node hears directly (zero hops), as its `neighbors` command lists them.
@@ -173,25 +178,25 @@ const W = {
           h('span', { class: 'chip', text: `Up ${dur(st?.uptime_seconds)}` }),
           rep.max_flood_hops ? h('span', { class: 'chip', text: `Max ${rep.max_flood_hops} hops` }) : null),
         h('div', { class: 'hero-stats' },
-          stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Direct neighbours', num(direct(nb).length)), stat('Nodes known', num(nb.length))),
+          stat('Heard since start', num(st?.rx_count)), stat('Passed on since start', num(st?.forwarded_count)), stat('Direct neighbours', num(direct(nb).length)), stat('Nodes known', num(nb.length))),
         h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), ` RF is ${nv.label.toLowerCase()} at ${num(st?.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
       h('button', { class: 'hero-r', type: 'button', onclick: () => go('nodes'), 'aria-label': 'Open the scope' }, radar(nb.map((n) => ({ ...n })), { size: 300, sweep: prefs.get('motion') }), h('span', { class: 'hero-r-l', text: 'Open scope' }))));
   } },
-  heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(st?.rx_per_hour), sparkVals: sv(m1, 'rx_count'), sub: 'Packets this repeater received', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet the radio decoded, including ones it chose not to repeat.') })) },
-  fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') })) },
+  heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(m1?.heard), sparkVals: sv(m1, 'rx_count'), sub: 'Packets in the last 60 minutes', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet your repeater handled, copies and ones it chose not to repeat included. Counted from the packets openHop stored.') })) },
+  fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(m1?.sent), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets sent in the last 60 minutes', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. That includes the few it makes itself, like its own adverts.') })) },
   drops: { title: 'Not passed on', desc: 'Share of packets your repeater could have passed on and didn\'t. Copies and packets on other routes are left out.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1, p24 }) => {
     const { yours: total, lost, look } = whereWent(p24);
-    return tile({ label: 'Not passed on', value: total ? num((lost / total) * 100, 1) : '—', unit: '%', tone: look ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: look || (p24 ? `${num(lost)} of ${num(total)} that were yours to pass on, 24h` : '24 hours'), onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Everything not passed on, copies included. Most drops are copies of packets already sent, which is healthy. "Where packets went" on the deck shows the reasons.') }); }) },
-  signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: m1 ? linkQuality(avgOf(sv(m1, 'avg_snr'))).tone : 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa reads signals below 0 dB. How far below depends on your spreading factor: see Help.', ' dB') })) },
+    return tile({ label: 'Not passed on', value: total ? num((lost / total) * 100, 1) : '—', unit: '%', tone: look ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: look || (p24 ? `${num(lost)} of ${num(total)} that were yours to pass on, 24h` : '24 hours'), onClick: () => metricDrawer('Not passed on, per minute', 'drop_count', C.bad, 'Everything not passed on, copies included. Most drops are copies of packets already sent, which is healthy. "Where packets went" on the deck shows the reasons.') }); }) },
+  signal: { title: 'Signal', desc: 'Average SNR and RSSI over the last hour, from about one reading a minute.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: m1 ? linkQuality(avgOf(sv(m1, 'avg_snr'))).tone : 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Signal-to-noise of packets heard, about one reading a minute. LoRa reads signals below 0 dB. How far below depends on your spreading factor: see Help.', ' dB') })) },
   neigh: { title: 'Direct neighbours', desc: 'Repeaters your repeater has heard directly, how many passed it packets in the last day, and how many nodes it knows in all.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb }) => tile({ label: 'Direct neighbours', value: num(direct(nb).length), tone: 'c1', sub: `${state.links ? `${num(direct(nb).filter((n) => n.lately).length)} passed you packets in the last day · ` : ''}${num(nb.length)} nodes known`, onClick: () => go('nodes') })) },
   noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
   traffic: { title: 'Traffic chart', desc: 'Packets over time: stacked area, lines or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => {
     const st = styled('traffic', [['area', 'Stacked'], ['lines', 'Lines'], ['heat', 'Week heatmap']], (s) => s === 'heat'
       ? loader(async () => heatmap(series(await metrics(168), 'rx_count'), { label: 'Received per minute', fmt: (v) => num(v, 1) }))
       : ranged(async (hrs) => { const m = await metrics(hrs); return s === 'area'
-        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.c3, points: series(m, 'drop_count') }], { fmt: (v) => num(v), stack: true }),
-          h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Dropped (stacked on top: together they are all received)'))))
-        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'));
+        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.c3, points: series(m, 'drop_count') }], { fmt: (v) => num(v), stack: true }),
+          h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Not passed on (stacked on top: together they are everything heard)'))))
+        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'));
     el.append(styledCard('Traffic', 'Packets per minute', st)); } },
   noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time, as a line or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => {
     const pts = (d) => (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]);
@@ -486,7 +491,7 @@ views.live = (root) => {
       h('span', { class: 'mono', text: `${short(p.src_hash, 4)} → ${short(p.dst_hash, 4)}` }),
       h('span', { class: 'sig' }, h('span', { class: `sigbar t-${lq.tone}` }, h('i', { style: { width: `${lq.pct * 100}%` } })), h('span', { class: 'mono', text: `${num(p.snr, 1)} dB` })),
       h('span', { class: 'mono dim', text: `${num(p.rssi)} dBm` }),
-      h('span', { class: 'mono dim', text: `${num(p.airtime_ms)} ms` }),
+      h('span', { class: 'mono dim', text: `${num(airOf(p))} ms` }),
       h('span', null, p.transmitted ? h('span', { class: 'pill good sm', text: 'Forwarded' }) : p.is_duplicate ? h('span', { class: 'pill sm', text: 'Duplicate' }) : p.drop_reason ? h('span', { class: 'pill bad sm', text: dropLabel(p.drop_reason) }) : h('span', { class: 'pill sm', text: 'Heard' })));
   };
   const headRow = h('div', { class: 'prow head', role: 'row' }, ['Time', 'Type', 'Route', 'From → To', 'SNR', 'RSSI', 'Airtime', 'Outcome'].map((t) => h('span', { text: t })));
@@ -508,7 +513,7 @@ function packetDrawer(p) {
     `${typeName(p.type)} heard at ${clock(p.timestamp)} by ${routeName(p.route).toLowerCase()} routing.`,
     `Signal was ${lq.label.toLowerCase()}: ${num(p.snr, 1)} dB SNR, ${num(p.rssi)} dBm.`,
     trip.text,
-    p.transmitted ? `This repeater passed it on after waiting ${num(p.tx_delay_ms)} ms, using ${num(p.airtime_ms)} ms of airtime.` : p.is_duplicate ? 'It was a copy of a packet already handled, so it was not sent again.' : p.drop_reason ? `It was not forwarded: ${dropLabel(p.drop_reason).toLowerCase()}.` : 'It was heard but not forwarded.',
+    p.transmitted ? `This repeater passed it on after waiting ${num(p.tx_delay_ms)} ms, using ${num(airOf(p))} ms of airtime.` : p.is_duplicate ? 'It was a copy of a packet already handled, so it was not sent again.' : p.drop_reason ? `It was not forwarded: ${dropLabel(p.drop_reason).toLowerCase()}.` : 'It was heard but not forwarded.',
   ];
   const raw = String(p.raw_packet || '').replace(/[^0-9a-f]/gi, '').slice(0, 1024);
   drawer('Packet', h('div', null,

@@ -153,10 +153,10 @@ export function networkView(root, { drawer, home }) {
     const both = rec.filter((r) => here.has(r.hash)).length;
     const pm = (n.per_min || []).map((x) => x[1]);
     head.append(h('div', { class: 'mini-stats five' },
-      stat('Source', srcText(st)), stat('Reports / min', num(pm.length ? pm[pm.length - 1] : 0)), stat('Observers', num(n.observers.length)),
+      stat('Source', srcText(st)), stat('Reports / min', num(pm.length > 1 ? pm[pm.length - 2] : pm[0] || 0)), stat('Observers', num(n.observers.length)),
       stat('Packets', num(n.unique)), stat('Your repeater heard', rec.length ? `${Math.round((both / rec.length) * 100)}%` : '—')),
     ...(pm.length > 1 ? [spark(pm, { w: 600, h: 40 })] : []),
-    h('p', { class: 'fine', text: `${n.state === 'live' && n.since ? `Connected ${ago(n.since)}. ` : ''}${num(n.reports)} reports so far${n.skipped ? `, ${num(n.skipped)} skipped in busy bursts` : ''}.` }));
+    h('p', { class: 'fine', text: `${n.state === 'live' && n.since ? `Connected ${ago(n.since)}. ` : ''}${num(n.reports)} reports and ${num(n.unique)} packets counted${n.began ? ` since Scope's service started ${ago(n.began)}` : ''}${n.skipped ? `, ${num(n.skipped)} skipped in busy bursts` : ''}.` }));
 
     const regCard = regionsCard(n, st);
     const mine = n.observers.filter((o) => o.mine);

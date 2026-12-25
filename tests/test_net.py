@@ -228,4 +228,9 @@ for _ in range(n.MAX_BURST + 50):
     w._take(json.dumps(cs), "", b)
 sn = w.col.snapshot(w.cfg)
 assert sn["reports"] >= n.MAX_BURST and sn["skipped"] <= 50, (sn["reports"], sn["skipped"])
+# quiet minutes count as zero, and nothing before the service started is shown
+q = n.Collector(); T = int(time.time()) // 60; q.began = (T - 10) * 60; q.minutes.extend([[T - 9, 4], [T - 2, 6], [T, 1]])
+pm = q._per_min(T * 60 + 30); assert len(pm) == 11 and [x[1] for x in pm] == [0, 4, 0, 0, 0, 0, 0, 0, 6, 0, 1], pm
+q.began = 0; assert len(q._per_min(T * 60)) == 60
+
 print("network tests passed")

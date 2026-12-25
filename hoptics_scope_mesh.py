@@ -790,6 +790,7 @@ class Mesh:
         self.queue = collections.deque()
         self.done = collections.OrderedDict()
         self.hist = collections.deque(maxlen=HIST_MAX)
+        self.hist_node, self.hist_saved = None, 0.0   # whose history it is, and when it was last written
         self.ports = collections.Counter()
         self.per_min = collections.OrderedDict()
         self.notices = collections.deque(maxlen=5)
@@ -822,6 +823,11 @@ class Mesh:
                     if m.get("st") in ("sending", "sent"):
                         m["st"] = "unknown"           # the service restarted before an answer came
                     self.msgs.append(m)
+            now = time.time()
+            for r in saved.get("hist", [])[-HIST_MAX:]:
+                if isinstance(r, list) and len(r) == 4 and all(v is None or (type(v) in (int, float) and abs(v) < 1e12) for v in r) and r[0] and now - 86400 < r[0] <= now:
+                    self.hist.append(r)
+            self.hist_node = saved.get("hist_node") if isinstance(saved.get("hist_node"), int) else None
             for i in saved.get("done", [])[-200:]:
                 if isinstance(i, str) and MSG_ID.fullmatch(i):
                     self.done[i] = 1
@@ -834,7 +840,9 @@ class Mesh:
             if not (self.msgs_dirty or force):
                 return True
             self.msgs_dirty = False
-            body = {"msgs": list(self.msgs), "done": list(self.done)[-200:]}
+            body = {"msgs": list(self.msgs), "done": list(self.done)[-200:],
+                    "hist": list(self.hist), "hist_node": self.hist_node}
+            self.hist_saved = time.time()
         tmp = None
         try:
             fd, tmp = tempfile.mkstemp(dir=self.data, prefix=".mt_messages-", suffix=".tmp")
@@ -1258,6 +1266,15 @@ class Mesh:
         with self.lock:
             me = self.nodes.get(self.my.get("num"), {})
             if me:
+                if self.hist_node != self.my.get("num"):      # another node now: its history starts fresh
+                    self.hist.clear()
+                    self.hist_node = self.my.get("num")
+                while self.hist and self.hist[0][0] < now - 86400:
+                    self.hist.popleft()
+                if self.hist and now - self.hist[-1][0] < HIST_EVERY - 5:
+                    return                          # reconnected: keep to one reading every 5 minutes
+                if now - self.hist_saved > 1800:
+                    self.msgs_dirty = True          # written every half hour and at shutdown, to spare the SD card
                 self.hist.append([int(now), me.get("bat"), me.get("cu"), me.get("au")])
                 self.dirty = True
 
@@ -1517,7 +1534,7 @@ class Mesh:
                 "hx": dict(self.hx),
                 "lora": self.lora, "channels": [dict(c, name=c["name"] or (self.lora.get("preset") if c["primary"] and self.lora.get("preset") not in (None, "Custom") else "Primary" if c["primary"] else f"Channel {c['i']}")) for c in (self.channels[i] for i in sorted(self.channels))],
                 "nodes": nodes, "msgs": list(self.msgs)[-150:],
-                "done": list(self.done)[-60:], "hist": list(self.hist),
+                "done": list(self.done)[-60:], "hist": [r for r in self.hist if r[0] >= time.time() - 86400],
                 "per_min": [[k, v] for k, v in self.per_min.items() if k > now - 3600],
                 "ports": dict(self.ports), "local": self.local, "notices": list(self.notices),
                 "frames": self.frames, "bad": self.bad, "dropped": self.dropped,

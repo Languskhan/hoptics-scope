@@ -213,6 +213,7 @@ class Collector:
         self.region_reports = collections.Counter()
         self.dir_error = ""
         self.state, self.error, self.since = "off", "", 0
+        self.began = int(time.time())            # the counts below run from here, across reconnects
 
     def status(self, state, error=""):
         with self.lock:
@@ -281,6 +282,11 @@ class Collector:
                 if len(e["o"]) < MAX_MSG_OBS:
                     e["o"].add(d["obs"])
 
+    def _per_min(self, now):
+        """Reports in each of the last 60 minutes, quiet minutes included. The last one is still filling up."""
+        got, end = {m: n for m, n in self.minutes}, now // 60
+        return [[m * 60, got.get(m, 0)] for m in range(max(end - 59, self.began // 60), end + 1)]
+
     def _regions(self):
         """Every region seen in the directory or the feed: its name, centre, observer count and reports."""
         obs = collections.Counter(e["region"] for e in self.directory.values())
@@ -332,11 +338,11 @@ class Collector:
             obs = sorted(self.obs.values(), key=lambda o: -o["last"])
             where = lambda o: {k: self.directory.get(o["id"], {}).get(k) for k in ("lat", "lon")}
             return {
-                "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since,
+                "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since, "began": self.began,
                 "reports": self.reports, "unique": self.unique, "skipped": self.skipped, "filtered": self.filtered,
                 "regions": self._regions(), "directory_error": self.dir_error,
                 "types": {TYPES.get(t, str(t)): n for t, n in self.types.items()},
-                "per_min": [[m * 60, n] for m, n in self.minutes if m * 60 > now - 3600],
+                "per_min": self._per_min(now),
                 "observers": [{"id": o["id"], "region": o["region"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
                                "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine, **where(o),
                                "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
