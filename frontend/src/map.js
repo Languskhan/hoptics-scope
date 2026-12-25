@@ -1,6 +1,7 @@
 // Hoptics Scope — Doppler map: zoom/pan map, sweep, and live LoRa-chirp packets on their real paths.
 import { h, clear, prefs, feed, service, self, linkQuality, hops as hopList, geo } from './core.js';
 import { choose } from './reachlib.js';
+import { mtSf } from './mt.js';
 
 const TILE = 256;
 const TILE_URL = (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
@@ -58,7 +59,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     for (const n of located) {
       const [x, y] = P(n.lat, n.lon);
       if (x < -20 || y < -20 || x > W + 20 || y > H + 20) continue;
-      const lq = linkQuality(n.snr), s = lq.tone === 'mute' && !n.zero && !n.mt && z < 11 ? 0.6 : 1;   // nodes with no signal reading stay small until you zoom in
+      const lq = linkQuality(n.snr, n.mt ? mtSf() : undefined), s = lq.tone === 'mute' && !n.zero && !n.mt && z < 11 ? 0.6 : 1;   // nodes with no signal reading stay small until you zoom in
       gNodes.append(h('g', { class: `dm-node t-${lq.tone}${s < 1 ? ' far' : ''}`, tabindex: 0, onclick: () => onNode(n), onkeydown: (e) => { if (e.key === 'Enter') onNode(n); } },
         n.zero ? h('circle', { cx: x, cy: y, r: 10, class: 'dm-halo' }) : null,
         n.mt ? h('polygon', { points: `${x},${y - 6} ${x + 5.5},${y + 4} ${x - 5.5},${y + 4}`, class: 'dm-dot dm-mt' })
@@ -133,6 +134,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   function onPacket(p) {
     if (!motion() || active.length - netN >= MAX_ACTIVE) return;
     const tone = linkQuality(p.snr).tone;
+    if (p.type !== 4 && (p.type === 9 || p.route === 2 || p.route === 3)) { if (!p.transmitted || p.rssi) ring(me.lat, me.lon, tone); return; }   // its path is the route still ahead (or a trace's readings), so there is no trip to draw
     guessed = false;
     const codes = hopList(p.original_path, p.path_hash_size), mi = self.key ? codes.findIndex((c) => self.key.startsWith(c.toUpperCase())) : -1;
     if (mi >= 0 && !p.transmitted && feed.state.packets.some((x) => x.transmitted && x.packet_hash === p.packet_hash)) {                 // our own packet coming back: show who picked it up from us

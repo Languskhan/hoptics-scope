@@ -14,6 +14,7 @@ function mtRadio(l) {
   const p = l && (PRESET_RADIO[l.preset] || (l.sf && l.bw ? [l.sf, l.bw * 1000, l.cr || 5] : null));
   return p ? { spreading_factor: p[0], bandwidth: p[1], coding_rate: p[2] } : null;
 }
+export const mtSf = () => mtRadio(mt.snap()?.lora)?.spreading_factor || 11;   // LongFast unless the node says otherwise
 const enc = new TextEncoder();
 export const hwName = (n) => (n == null ? '—' : HW[n] ? HW[n].replace(/\b(\w)(\w*)/g, (_, a, b) => a + b.toLowerCase()).replace(/\bV(\d)/g, 'V$1').replace(/\bRak/g, 'RAK').replace(/\bTbeam/g, 'T-Beam').replace(/\bTlora/g, 'T-LoRa') : `Model ${n}`);
 export const nodeName = (n) => (n ? n.long || n.short || n.id : '');
@@ -258,7 +259,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
       clear(list).append(h('header', { class: 'card-h' }, h('h3', { text: `Nodes · ${others.length}` }), search),
         h('div', { class: 'ntable mt-table', role: 'table' },
           h('div', { class: 'nrow head', role: 'row' }, cols.map(([k, l]) => h('button', { type: 'button', class: sort === k ? 'on' : '', onclick: () => { sort = k; paintList(); }, text: l }))),
-          rows.slice(0, 300).map((n) => { const lq = linkQuality(n.snr); return h('button', { class: 'nrow', type: 'button', role: 'row', onclick: () => nodeDrawer(n) },
+          rows.slice(0, 300).map((n) => { const lq = linkQuality(n.snr, mtSf()); return h('button', { class: 'nrow', type: 'button', role: 'row', onclick: () => nodeDrawer(n) },
             h('span', { class: 'nname' }, h('i', { class: `dot t-${lq.tone}` }), h('b', { text: nodeName(n) }), h('small', { class: 'mono dim', text: ` ${n.short || ''}` }), n.mqtt ? h('span', { class: 'pill sm', text: 'MQTT' }) : null, n.fav ? h('span', { class: 'pill c1 sm', text: '★' }) : null),
             h('span', { class: 'dim', text: hwName(n.hw) }), h('span', { class: 'dim', text: n.role || '—' }),
             h('span', { class: 'mono', text: n.snr != null ? `${num(n.snr, 1)} dB` : '—' }), h('span', { class: 'mono dim', text: n.hops != null ? String(n.hops) : '—' }),
@@ -283,7 +284,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     const m = mt.snap();
     const at = myPos(m, home());
     const g = at && n.lat && n.lon ? geo(at.lat, at.lon, n.lat, n.lon) : null;
-    const lq = linkQuality(n.snr);
+    const lq = linkQuality(n.snr, mtSf());
     const temp = (c) => (prefs.get('temp') === 'F' ? `${num(c * 9 / 5 + 32, 1)} °F` : `${num(c, 1)} °C`);
     drawer(nodeName(n), h('div', null,
       h('div', { class: 'node-hero' }, ring(lq.pct, { label: n.snr != null ? num(n.snr, 1) : '—', sub: 'dB SNR', tone: lq.tone, size: 120 }),

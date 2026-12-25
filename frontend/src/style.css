@@ -597,3 +597,6 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 button.chip { cursor: pointer; } button.chip:hover { border-color: var(--c1); color: var(--ink); }
 .prow.rc-leg { grid-template-columns: minmax(0, 1fr) 84px 90px; } .prow.rc-leg > span { display: block; white-space: normal; overflow-wrap: anywhere; } .mini-stats.in-two { grid-template-columns: repeat(2, minmax(0, 1fr)); } .prow.rc-leg.on { background: rgba(255, 184, 77, .08); } .v-reach .t-good.mono { color: var(--good); } .v-reach .t-warn.mono { color: var(--warn); } .v-reach .t-bad.mono { color: var(--bad); }
 @media (max-width: 760px) { .in-air .in-row { grid-template-columns: 104px minmax(0, 1fr) 48px 52px; gap: 8px; } .in-cmp .in-row { grid-template-columns: minmax(0, 1.4fr) 62px 62px 70px; gap: 6px; font-size: 12.5px; } .in-chan .in-row { grid-template-columns: minmax(0, 1fr) 64px 60px 64px; gap: 8px; } .in-chan .in-row > :nth-child(4) { display: none; } }
+
+/* Help */
+.faq { border-bottom: 1px solid var(--line); } .faq summary { padding: 12px 4px; cursor: pointer; font-weight: 500; } .faq summary::marker { color: var(--c1); } .faq p { margin: 0 0 9px; padding: 0 4px 0 20px; color: var(--ink2); max-width: 76ch; line-height: 1.5; } .faq p.mono { display: flex; flex-wrap: wrap; gap: 6px; }

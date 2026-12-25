@@ -18,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -29,7 +30,7 @@ try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.8.14"
+    VERSION = "0.8.15"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -105,7 +106,30 @@ def get_json(url):
     return json.loads(body.decode("utf-8"))
 
 
+def nws_covers(cfg):
+    """The National Weather Service only covers the United States: False when it says it has nothing for this spot.
+    Asked once for each place; a network problem counts as an error, not as an answer."""
+    spot = f"{cfg['lat']:.4f},{cfg['lon']:.4f}"
+    if spot not in _covers:
+        try:
+            get_json("https://api.weather.gov/points/" + urllib.parse.quote(spot))
+            ok = True
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code != 404:
+                raise
+            ok = False
+        _covers.clear()
+        _covers[spot] = ok
+    return _covers[spot]
+
+
+_covers = {}
+
+
 def nws_alerts(cfg):
+    if not nws_covers(cfg):
+        return []
     url = "https://api.weather.gov/alerts/active?point=" + urllib.parse.quote(f"{cfg['lat']:.4f},{cfg['lon']:.4f}")
     out = []
     for f in (get_json(url).get("features") or [])[:MAX_ALERTS]:
@@ -180,6 +204,7 @@ def poll_once(cfg):
         "service": "hoptics-scope", "version": VERSION, "updated": int(time.time()),
         "config": {k: cfg[k] for k in ("lat", "lon", "radius_km", "quake_min_mag", "nws", "usgs", "poll_minutes", "channel")},
         "alerts": alerts[:MAX_ALERTS], "errors": errors[:5],
+        "nws_covers": next(iter(_covers.values()), None),
     }
 
 

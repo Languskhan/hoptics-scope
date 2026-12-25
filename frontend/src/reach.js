@@ -237,6 +237,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
         if (lr.length) f.direct = f.direct.filter((d) => d.name !== me.name);
         return { f, tg, local: lr.length ? { snr: lr[0].s, hops: lr[0].p.length } : null };
       };
+      const beside = (x) => x.f.direct.filter((d) => d.km != null && d.km < 0.25).length;      // about 800 feet: your own other boards
       let sig = '';
       function show(done = false) {
         if (!live() && !done) return;
@@ -245,15 +246,15 @@ export function reachView(root, { drawer, go, nodes, stats }) {
           h('p', { text: `${self1 || x ? '' : 'In the MeshCore app: Advert, then Flood. '}${left} seconds left.${state.note ? ` ${state.note}` : ''}` }), stop));
         if (!x) return;
         const s = JSON.stringify([x.f.hops.length, x.f.observers.length, x.local, done]); if (s === sig) return; sig = s;
-        const ln = testLine(x.f, x.local), v = testVerdict(x.f, { sf: sf(), local: x.local, server: !!server() }), prev = (past()[x.tg.name] || []).at(done ? -2 : -1);
+        const ln = testLine(x.f, x.local, beside(x)), v = testVerdict(x.f, { sf: sf(), local: x.local, server: !!server(), beside: beside(x) }), prev = (past()[x.tg.name] || []).at(done ? -2 : -1);
         if (!done && v.tone === 'bad') return;      // no report yet isn't an answer yet
         const vs = (k, unit) => { if (!prev || typeof prev[k] !== 'number' || ln[k] == null) return ''; const d = ln[k] - prev[k]; const t = unit ? dist(Math.abs(d)) : num(Math.abs(d)); return Math.abs(d) < (unit ? 0.2 : 1) ? ' (same as last time)' : ` (${t} ${d > 0 ? 'more' : 'less'} than last time)`; };
         const near = [...x.f.direct, ...(x.local?.hops === 0 ? [{ name: me.name, km: kmBetween(x.tg, me), guess: false, snr: x.local.snr }] : [])].sort((a, b) => (b.km ?? -1) - (a.km ?? -1));
         clear(result).append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: x.tg.name || 'Node test' }), h('span', { class: 'muted', text: done ? `Tested ${clock(Date.now() / 1000)}` : 'So far' })),
-          h('div', { class: `verdict t-${v.tone}` }, h('b', { text: v.title }), h('ul', null, [`Heard directly by ${num(ln.direct)}${vs('direct')}`, `${plural(ln.repeats, 'repeater')} passed it on${vs('repeats')}`, server() ? `${plural(ln.observers, 'observer')} reported it${vs('observers')}` : null, ln.km != null ? `Farthest: ${dist(ln.km)}${vs('km', true)}` : 'Distances need a location set on the node'].filter(Boolean).map((t) => h('li', { text: t })))),
+          h('div', { class: `verdict t-${v.tone}` }, h('b', { text: v.title }), h('ul', null, [`Heard directly by ${num(ln.direct)}${vs('direct')}${beside(x) ? `, plus ${num(beside(x))} right next to it` : ''}`, `${plural(ln.repeats, 'repeater')} passed it on${vs('repeats')}`, server() ? `${plural(ln.observers, 'observer')} reported it${vs('observers')}` : null, ln.km != null ? `Farthest: ${dist(ln.km)}${vs('km', true)}` : 'Distances need a location set on the node'].filter(Boolean).map((t) => h('li', { text: t })))),
           v.tips.length ? h('div', { class: 'sub' }, h('h4', { text: 'What to try' }), h('ul', { class: 'checks' }, v.tips.map((t) => h('li', { text: t })))) : null,
           near.length ? h('div', { class: 'sub' }, h('h4', { text: 'Heard it directly' }), h('div', { class: 'ptable' }, near.slice(0, 40).map((d) => h('div', { class: 'prow rc-near' }, h('span', { text: `${d.name}${d.guess ? ' (likely)' : ''}` }), h('span', { class: 'mono dim', text: d.km == null ? '' : dist(d.km) }), h('span', { class: 'mono', text: d.snr == null ? 'repeated it' : `${num(d.snr, 1)} dB` }))))) : null,
-          h('p', { class: 'fine', text: 'MeshCore repeaters stop passing adverts on after 8 hops unless their owner changes it, so this shows local reach. For the full distance, send a channel message and follow it.' })),
+          h('p', { class: 'fine', text: 'Repeaters on MeshCore 1.16 and newer stop passing adverts on after 8 hops unless their owner changes it, so this shows local reach. For the full distance, send a channel message and follow it.' })),
         done ? h('section', { class: 'card glass' }, stage(x.f, { ref: x.tg })) : '');
       }
       function finish(err) {
@@ -261,7 +262,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
         if (err && !facts()) { clear(result).append(errBox(err, () => begin(pick))); return; }
         const x = facts(), v = x ? null : testVerdict(null, { sf: sf(), server: !!server() });
         if (!x) { clear(result).append(h('div', { class: `verdict t-${v.tone}` }, h('b', { text: v.title }), h('ul', null, v.tips.map((t) => h('li', { text: t }))))); if (!alive()) return; return; }
-        remember(x.tg.name, { t: Math.round(Date.now() / 1000), ...testLine(x.f, x.local) }); sig = ''; show(true);
+        remember(x.tg.name, { t: Math.round(Date.now() / 1000), ...testLine(x.f, x.local, beside(x)) }); sig = ''; show(true);
       }
       const tm = setInterval(() => { if (!live()) { un(); clearInterval(tm); return; } show(); if (!server() && Date.now() > state.end) { un(); clearInterval(tm); finish(); } }, 1000);
       show();
@@ -382,7 +383,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   // ---------- trace a route: one packet along an exact path, and the signal at every step ----------
   function traceTab(box) {
     const my = token, live = () => alive() && token === my, mode = stats()?.config?.mesh?.path_hash_mode, size = traceBytes(mode);
-    const reps = known.filter((n) => n.repeater && /^[0-9a-f]{64}$/i.test(n.pk)), direct = reps.filter((n) => n.zero).sort((a, b) => (b.snr ?? -99) - (a.snr ?? -99));
+    const reps = known.filter((n) => n.repeater && /^[0-9a-f]{64}$/i.test(n.pk)), direct = reps.filter((n) => n.zero).sort((a, b) => (b.lately - a.lately) || (b.snr ?? -99) - (a.snr ?? -99));
     const code = (n) => n.pk.slice(0, size * 2).toUpperCase(), nameOf = (c) => (self.key.toUpperCase().startsWith(c) || c === S.meCode ? home().name : route.find((n) => code(n) === c)?.name.trim() || c);
     let route = (S.route || []).map((pk) => reps.find((n) => n.pk === pk)).filter(Boolean), busy = false;
     const q = h('input', { class: 'search', list: 'rc-reps', maxlength: 64, placeholder: 'Repeater name', 'aria-label': 'Repeater to add' }), names = h('datalist', { id: 'rc-reps' }, reps.slice(0, 500).map((n) => h('option', { value: n.name })));
@@ -407,7 +408,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       if (live()) {
         if (r && !err) result(traceLegs(r), r.rtt_ms);
         else clear(out).append(h('section', { class: 'card glass' }, /404/.test(err) ? h('div', { class: 'verdict t-warn' }, h('b', { text: 'Needs a newer openHop' }), h('p', { text: 'This openHop version has no trace feature. Update it from the openHop dashboard.' }))
-          : h('div', { class: 'verdict t-warn' }, h('b', { text: 'It didn\'t come back' }), h('p', { text: /timeout|abort/i.test(err) ? `One step out of ${codes.length + 1} was missed. A trace isn't retried, so one lost packet ends it.` : err }), h('ul', null, ['Try once more: a single miss means little.', first.includes(',') ? `Then try ${route[0].name.trim()} alone, and add the others one at a time to find the weak step.` : `${route[0].name.trim()} may not hear you, even though you hear it.`, 'Some repeaters have repeating turned off, or run firmware too old for this trace size.'].map((t) => h('li', { text: t }))))));
+          : h('div', { class: 'verdict t-warn' }, h('b', { text: 'It didn\'t come back' }), h('p', { text: /timeout|abort/i.test(err) ? `One step out of ${codes.length + 1} was missed. A trace isn't retried, so one lost packet ends it.` : err }), h('ul', null, ['Try once more: a single miss means little.', first.includes(',') ? `Then try ${route[0].name.trim()} alone, and add the others one at a time to find the weak step.` : `${route[0].name.trim()} may not hear you, even though you hear it.`, size > 1 ? `Some repeaters have repeating turned off. Ones older than MeshCore 1.11 can't answer a trace with ${size}-byte codes.` : 'Some repeaters have repeating turned off.'].map((t) => h('li', { text: t }))))));
       }
       await wait(10000); busy = false; if (live()) draw();      // leave the air free between traces
     }

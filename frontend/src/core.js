@@ -1,6 +1,8 @@
 // Hoptics Scope — core: DOM helper, auth, API, live packet feed, formatting.
 // Security: every piece of mesh/radio text is set with textContent, never innerHTML.
 
+import { signal } from './facts.js';
+
 export const PLUGIN_ID = 'hoptics.scope';
 const TOKEN_KEY = 'pymc_jwt_token';      // set by the openHop dashboard login
 const CLIENT_KEY = 'pymc_client_id';
@@ -52,6 +54,7 @@ const ICONS = {
   insights: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   live: 'M3 12h4l3-8 4 16 3-8h4',
   nodes: 'M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 5l4.5 4.5M19 5l-4.5 4.5M5 19l4.5-4.5M19 19l-4.5-4.5',
+  help: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01',
   chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z',
   system: 'M4 6h16v10H4zM8 20h8M12 16v4',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
@@ -311,15 +314,9 @@ export function geo(lat1, lon1, lat2, lon2) {
 export const dist = (km) => (km == null ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
 export const compass = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8];
 
-// Link quality from SNR (LoRa SF9-ish thresholds), returns {label, tone, pct}.
-export function linkQuality(snr) {
-  if (snr == null || !isFinite(snr)) return { label: 'Unknown', tone: 'mute', pct: 0 };
-  const pct = Math.max(0, Math.min(1, (snr + 15) / 25));
-  if (snr >= 5) return { label: 'Excellent', tone: 'good', pct };
-  if (snr >= 0) return { label: 'Good', tone: 'good', pct };
-  if (snr >= -7) return { label: 'Fair', tone: 'warn', pct };
-  return { label: 'Weak', tone: 'bad', pct };
-}
+// Link quality from SNR, judged for the spreading factor in use (yours unless another is given).
+export const radio = { sf: 9 };
+export const linkQuality = (snr, sf = radio.sf) => signal(snr, sf);
 
 // Judged against this radio's own quietest reading, so boards with a receive
 // amplifier (Station G2/G3 and similar) that read higher are not called noisy.
@@ -328,8 +325,8 @@ export function noiseVerdict(dbm, baseline) {
   if (baseline == null || !isFinite(baseline)) return { label: 'Measuring', tone: 'mute', text: 'Building a baseline from this radio\'s own readings. Check back after a few hours.' };
   const d = dbm - baseline;
   if (d <= 3) return { label: 'Normal', tone: 'good', text: `Within ${Math.max(0, d).toFixed(1)} dB of this radio's usual quiet level this week (${baseline.toFixed(1)} dBm). Nothing unusual is adding noise.` };
-  if (d <= 8) return { label: 'Raised', tone: 'warn', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Something nearby is adding noise; weak nodes may be missed. Worth watching, and the Filter Advisor can help decide on a filter.` };
-  return { label: 'Noisy', tone: 'bad', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Strong nearby noise is hiding weak signals. Look for nearby transmitters or a noisy power supply; an RF filter is likely to help.` };
+  if (d <= 8) return { label: 'Raised', tone: 'warn', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Something nearby is adding noise; weak nodes may be missed. Worth watching.` };
+  return { label: 'Noisy', tone: 'bad', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Strong nearby noise is hiding weak signals. Look for a noisy power supply, charger or light, or a strong transmitter nearby. A filter only helps with a transmitter on another frequency.` };
 }
 
 // Path field may be null, an array, or a hex string. Return array of hop hashes.

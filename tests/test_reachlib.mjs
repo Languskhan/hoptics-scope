@@ -42,6 +42,8 @@ assert.deepEqual(pathOf('{"a":1}'), []); assert.deepEqual(pathOf('[1,"zz","<b>"]
 
 // verdicts
 assert.equal(testVerdict(null).title, 'Nobody heard it');
+{ const d3 = { observers: [{}, {}, {}], hops: [], direct: [{ snr: 9 }, { snr: 9 }, { snr: 9 }] };      // your own boards next to it prove nothing
+  assert.equal(testVerdict(d3).title, 'Working well'); assert.equal(testVerdict(d3, { beside: 3 }).title, 'Only heard right next to it'); assert.equal(testVerdict(d3, { beside: 2 }).title, 'Getting out, barely'); }
 assert.equal(testVerdict({ observers: [], hops: [{}, {}], direct: [{ snr: null }, { snr: null }] }, { server: false }).title, 'Getting out', 'echoes count without any observer');
 const mk = (direct, size = 2) => ({ direct, observers: [{}], size });
 assert.equal(testVerdict(mk([{ snr: 5 }, { snr: 1 }, { snr: null }])).title, 'Working well');

@@ -17,7 +17,7 @@ def series(h):
 API = {
  "/api/stats": {"local_hash": "5e29d0b6", "rx_count": 48211, "forwarded_count": 20113, "dropped_count": 21007, "rx_per_hour": 1204, "forwarded_per_hour": 498, "uptime_seconds": 412000, "noise_floor_dbm": -111.5, "neighbors": {"%064x" % random.getrandbits(256): nb(i) for i in range(60)}, "config": {"node_name": "BLUFFS_G3_OH", "mesh": {"path_hash_mode": 1}, "repeater": {"mode": "forward", "latitude": LAT, "longitude": LON, "max_flood_hops": 64}}},
  "/api/hardware_stats": {"success": True, "data": {"cpu": {"usage_percent": 23, "count": 4, "frequency": 1000, "load_avg": {"1": .4, "5": .5, "15": .45}}, "memory": {"total": 4e8, "used": 2.1e8, "usage_percent": 52}, "disk": {"total": 3e10, "free": 2e10, "usage_percent": 33}, "network": {"bytes_sent": 1e9, "bytes_recv": 2e9}, "system": {"uptime": 500000, "os": "Linux", "kernel": "6.6.51", "arch": "aarch64"}, "temperatures": {"cpu_thermal": 48.2}}},
- "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "duplicate", "count": 8200}, {"reason": "hop_limit", "count": 1400}, {"reason": "score_threshold", "count": 900}]}},
+ "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "Duplicate", "count": 8200}, {"reason": "Max flood hops limit reached (64/64)", "count": 1400}, {"reason": "Direct: not for us", "count": 900}, {"reason": "Duty cycle limit", "count": 700}]}},
  "/api/companion/": {"success": True, "data": [{"companion_name": "Open hop Companion rptr", "node_name": "Bluffs G3 Companion", "is_running": False, "contacts_count": 243, "channels_count": 14, "max_contacts": 1000, "offline_queue_size": 512}]},
 }
 sys.path[:0] = [os.path.join(os.path.dirname(__file__), '..'), os.path.dirname(os.path.abspath(__file__))]
@@ -72,10 +72,10 @@ class H(SimpleHTTPRequestHandler):
         p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
         hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
         Q = dict(x.split('=') for x in q.split('&') if '=' in x)
-        if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], total_packets=int(hrs * (500 if hrs < 72 else 460)))})
+        if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], dropped_packets=11200, total_packets=int(hrs * (500 if hrs < 72 else 460)))})
         if p == '/api/bulk_packets': o, n = int(Q['offset']), int(Q['limit']); return self.j({"success": True, "data": [x for x in BULK if x["timestamp"] >= float(Q['start_timestamp'])][o:o + n]})
         if p == '/api/filtered_packets': return self.j({"success": True, "data": [x for x in BULK if x["type"] == int(Q['type']) and x["timestamp"] >= float(Q['start_timestamp'])]})
-        if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})
+        if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "active": i % 3 > 0, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})
         if p == '/api/neighbor_link_history':
             i = (CODES + ["FFEE"]).index(Q['peer_hash']); return self.j({"success": True, "data": {"buckets": [{"timestamp": int(now // 3600 - k) * 3600, "n": 4, "snr": (3 if k < 72 else 0) + i % 4 + math.sin(k)} for k in range(int(hrs)) if not (i == 2 and k < 72) and not (i == 5 and k >= 72)]}})
         if p in API: return self.j(API[p])

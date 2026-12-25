@@ -1,5 +1,5 @@
 // Hoptics Scope — hand-made SVG charts (no external libs, no inline styles).
-import { h, num, dist } from './core.js';
+import { h, num, dist, prefs, linkQuality } from './core.js';
 
 let gid = 0;
 const nid = (p) => `${p}${++gid}`;
@@ -53,7 +53,7 @@ export function timeChart(series, { height = 220, unit = '', band = null, fmt = 
   }
   for (let i = 0; i <= 4; i++) {
     const t = t0 + ((t1 - t0) * i) / 4;
-    svg.append(h('text', { x: X(t), y: H - 6, class: 'axis', 'text-anchor': i === 0 ? 'start' : i === 4 ? 'end' : 'middle', text: new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
+    svg.append(h('text', { x: X(t), y: H - 6, class: 'axis', 'text-anchor': i === 0 ? 'start' : i === 4 ? 'end' : 'middle', text: t1 - t0 > 129600 ? new Date(t * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: prefs.get('clock24') ? false : undefined }) }));
   }
   if (band) svg.append(h('rect', { x: L, width: W - L - R, y: Y(band[1]), height: Math.max(1, Y(band[0]) - Y(band[1])), class: 'band' }));
   for (const s of series) {
@@ -143,7 +143,7 @@ export function radar(nodes, { size = 420, maxKm, sweep = true } = {}) {
   for (const n of nodes) {
     if (n.km == null || n.deg == null) continue;
     const rad = (n.deg - 90) * Math.PI / 180, rr = scale(n.km);
-    const tone = n.snr == null ? 'mute' : n.snr >= 0 ? 'good' : n.snr >= -7 ? 'warn' : 'bad';
+    const tone = linkQuality(n.snr).tone;
     const g = h('g', { class: `rd-node t-${tone}${n.onClick ? ' clickable' : ''}`, tabindex: n.onClick ? 0 : null, onclick: n.onClick, onkeydown: (e) => { if (e.key === 'Enter') n.onClick?.(); } },
       n.zero ? h('circle', { cx: C + Math.cos(rad) * rr, cy: C + Math.sin(rad) * rr, r: 9, class: 'rd-halo' }) : null,
       h('circle', { cx: C + Math.cos(rad) * rr, cy: C + Math.sin(rad) * rr, r: n.repeater ? 4.5 : 3.2, class: 'rd-dot' }),
@@ -247,8 +247,8 @@ export function sankey({ total, forwarded, reasons }) {
   return wrap;
 }
 
-// Neighbour tone, shared with the radar: SNR >= 0 good, >= -7 marginal, else poor; unheard for a day = stale.
-export const nodeTone = (n) => (n.last && Date.now() / 1000 - n.last > 86400 ? 'mute' : n.snr == null ? 'mute' : n.snr >= 0 ? 'good' : n.snr >= -7 ? 'warn' : 'bad');
+// Node tone: link quality, or grey when unheard for a day.
+export const nodeTone = (n) => (n.last && Date.now() / 1000 - n.last > 86400 ? 'mute' : linkQuality(n.snr).tone);
 
 // Honeycomb: every neighbour as one hex, coloured by link quality. nodes [{name, snr, last, onClick}]
 export function honeycomb(nodes, { cols = 18 } = {}) {
