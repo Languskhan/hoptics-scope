@@ -17,7 +17,8 @@ with sync_playwright() as p:
         g.click('.card .seg button:has-text("1h")'); g.wait_for_selector('.in-air .in-row:not(.head)')
         tab('Before and after'); g.wait_for_selector('text=Too soon to tell'); g.click('.in-pick:has-text("antenna")'); g.wait_for_selector('.in-cmp .in-row:not(.head)', timeout=20000); shot('change')
         assert 'You hear better now' in g.inner_text('.verdict'), g.inner_text('.verdict'); t = g.inner_text('.in-cmp'); assert 'not heard' in t and 'new' in t and 'Code FFEE' in t, t
-        assert not posts, posts
+        assert all(u.endswith('/api/plugins/settings') for u in posts) and len(posts) <= 1, posts   # the radio settings, saved once; nothing sent
+        posts.clear()
         g.fill('.form input[maxlength]', f'Filter <i>{d}</i>'); g.click('text=Add to the log'); g.wait_for_selector(f'.in-pick:has-text("Filter <i>{d}</i>")'); assert len(posts) == 1
         x = g.locator(f'.in-ch:has-text("Filter <i>{d}</i>") button:has-text("Delete")'); x.click(); x.click(); g.wait_for_selector(f'.in-pick:has-text("Filter <i>{d}</i>")', state='detached')
         tab('Channels'); g.wait_for_selector('.in-chan .in-row:has-text("#test")'); assert 'code 86' in g.inner_text('.in-chan'); g.fill('input[aria-label="Channel name"]', 'SecretPlace'); g.click('text=Add >> nth=-1'); g.wait_for_selector('.in-chan .in-row:has-text("#secretplace")'); assert 'code 86' not in g.inner_text('.in-chan'); shot('chan')

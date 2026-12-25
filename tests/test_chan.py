@@ -50,7 +50,7 @@ assert got["since"] <= now - 9 * 86400 + 60 and len(json.dumps(got)) < 4000
 
 # ---- a new name is picked up at once, and named all the way back
 before = {r[1]: r[2] for r in got["windows"]["168"]["rows"]}
-ch.names({"chan_names": ["#secretplace"]}); until(lambda: ch.snapshot()["names"] == ["#secretplace"]); got = ch.snapshot()
+ch.settings({"chan_names": ["#secretplace"]}); until(lambda: ch.snapshot()["names"] == ["#secretplace"]); got = ch.snapshot()
 row = next(r for r in got["windows"]["168"]["rows"] if r[1] == "86"); assert row[0] == "#secretplace" and abs(row[2] - before["86"]) <= 1 and got["windows"]["168"]["unknown"] == 0
 ch.shutdown(); ch.join(5); assert not ch.is_alive()
 
@@ -78,4 +78,30 @@ con.close()
 for make in (lambda d: None, lambda d: (d / "repeater.db").write_bytes(b"not a database" * 99), lambda d: sqlite3.connect(d / "repeater.db").execute("CREATE TABLE other(a)")):
     d = pathlib.Path(tempfile.mkdtemp()); make(d); (d / "p" / "x" / "data").mkdir(parents=True)
     k = c.Channels(str(d / "p" / "x" / "data"), {}); k.start(); until(lambda: k.snapshot()["state"] == "none"); assert k.is_alive(); k.shutdown(); k.join(5); assert not k.is_alive()
-print("channel counts passed")
+
+# ---- airtime: radio settings checked, openHop's own formula, and the same totals as the page's own sums
+R = [9, 62500, 5, 17]; assert c.radio_of({"air_radio": R}) == (9, 62500, 5, 17)
+for bad in (None, 5, [], R[:3], ["9", 62500, 5, 17], [9, 0, 5, 17], [13, 62500, 5, 17], [9, float("nan"), 5, 17], [9, float("inf"), 5, 17], [9, 62500, 5, True], [9, 62500, 5, 1e9]): assert c.radio_of({"air_radio": bad}) is None, bad
+for l, sf, bw, cr, pre, ms in json.load(open(HERE / "fixtures_airtime.json")): assert abs(c.airtime_ms(l, (sf, bw, cr + 4 if cr < 5 else cr, pre)) - ms) < 1e-6
+AIRCOLS = "timestamp, type, length, transmitted, rx_radio_id, rssi, snr, is_duplicate"
+rows = [(now - 30 * 3600 + i * 13.49, rnd.choice([0, 2, 4, 5, 5, 9]), rnd.choice([20, 60, 130, 184]), rnd.random() < .3, rnd.choice([None, "r0"]), rnd.choice([None, 0, -90]), rnd.choice([None, 0, 5.5]), rnd.random() < .6) for i in range(8000)]
+rows += [(now - 60, None, None, 0, None, None, None, 0), (now - 60, "x", 0, 1, None, None, None, 1), (now - 60, None, 10 ** 9, 0, None, None, None, None), (now - 60, 5, "y", 0, None, None, None, 0), (None, 5, 20, 0, None, None, None, 0), (99, 5, 20, 0, None, None, None, 0), (now + 999, 5, 20, 0, None, None, None, 0)]
+def airdb(cols):
+    d = pathlib.Path(tempfile.mkdtemp()); (d / "p" / "x" / "data").mkdir(parents=True); con = sqlite3.connect(d / "repeater.db")
+    con.execute(f"CREATE TABLE packets (id INTEGER PRIMARY KEY, route, packet_hash, payload, original_path, {cols})"); return d, con
+d, con = airdb(AIRCOLS); con.executemany(f"INSERT INTO packets ({AIRCOLS}) VALUES (?,?,?,?,?,?,?,?)", rows); con.commit(); con.close()
+got = c.Channels(str(d / "p" / "x" / "data"), {}).air((9, 62500, 5, 17), now)
+src = "import('%s/frontend/src/insightlib.js').then(m=>{const d=JSON.parse(require('fs').readFileSync(0));console.log(JSON.stringify([1,6,24].map(h=>{const from=d.now-h*3600,A=m.airTally(from,d.now,{spreading_factor:9,bandwidth:62500,coding_rate:5,preamble_length:17}),B=m.airFrom(d.got[h],from,d.now);A.add(d.rows);return [A,B].map(T=>({n:T.n,copies:T.copies,s:m.airSum(T),bins:T.bins.map(b=>[...b].sort((x,y)=>x[0]-y[0]))}))})))})" % HERE.parent
+out = json.loads(subprocess.run(["node", "-e", src], input=json.dumps({"now": now, "got": got, "rows": [dict(zip([k.strip() for k in AIRCOLS.split(",")], r)) for r in rows if r[0]]}), capture_output=True, text=True, check=True).stdout)
+for a, b in out:
+    assert a["n"] == b["n"] > 200 and abs(a["copies"] - b["copies"]) < 1, (a["n"], b["n"])
+    assert all(abs(a["s"][k] - b["s"][k]) < 1e-4 for k in ("busy", "heard", "sent", "copies"))
+    assert {t["type"]: t["n"] for t in a["s"]["types"]} == {t["type"]: t["n"] for t in b["s"]["types"]} and -1 in {t["type"] for t in b["s"]["types"]}
+    for x, y in zip(a["bins"], b["bins"]): assert [k for k, _ in x] == [k for k, _ in y] and all(abs(p[1] - q[1]) < 1 for p, q in zip(x, y))
+assert len(json.dumps(got)) < 6000
+# a database without one of the columns costs the airtime, not the channels; new radio settings are used at once
+d2, con = airdb("timestamp, type, length"); con.execute("INSERT INTO packets (timestamp, type, length) VALUES (?, 5, 20)", (now,)); con.commit(); con.close()
+k = c.Channels(str(d2 / "p" / "x" / "data"), {"air_radio": R}); k.start(); until(lambda: k.snapshot()["state"] == "ok"); assert k.snapshot()["air"] is None and k.snapshot()["radio"] == tuple(R); k.shutdown(); k.join(5)
+k = c.Channels(str(d / "p" / "x" / "data"), {}); k.start(); until(lambda: k.snapshot()["state"] == "ok"); assert k.snapshot()["air"] is None and k.snapshot()["radio"] is None
+k.settings({"air_radio": R}); until(lambda: k.snapshot()["radio"]); assert set(k.snapshot()["air"]) == {"1", "6", "24"} and abs(k.snapshot()["oldest"] - (now - 30 * 3600)) < 2; k.shutdown(); k.join(5)
+print("channel counts and airtime passed")

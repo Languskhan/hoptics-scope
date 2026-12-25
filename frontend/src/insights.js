@@ -3,11 +3,12 @@
 import { h, clear, api, minutes, saveConfig, service, prefs, randomId, typeName, PAYLOAD_KEY, num, ago, clock } from './core.js';
 import { timeChart } from './charts.js';
 import { pathOf } from './reachlib.js';
-import { airTally, airSum, changeWindow, sides, compare, mergePeers, median, channelsHeard, tidyChannel, KNOWN, DAY } from './insightlib.js';
+import { airTally, airFrom, airSum, radioOf, changeWindow, sides, compare, mergePeers, median, channelsHeard, tidyChannel, KNOWN, DAY } from './insightlib.js';
 
 const TABS = [['air', 'Airtime'], ['change', 'Before and after'], ['chan', 'Channels']];
 const S = { tab: 'air', air: new Map(), hours: 24, chans: null, chHours: 24, open: '', cmp: new Map() };
-const PAGE = 4000, PAGES = 6, MAX_CHANGES = 50;
+const BATCH = 500, AIR_MAX = 24000, CHAN_MAX = 8000, MAX_CHANGES = 50;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const pct = (x) => `${num(x * 100, x && x < 0.0995 ? 1 : 0)}%`;
 const snr = (v) => (v == null ? '—' : `${num(Math.abs(v) < 0.05 ? 0 : v, 1)} dB`);
 const when = (t) => `${new Date(t * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${clock(t, false)}`;
@@ -22,6 +23,35 @@ export function insightsView(root, { stats, neighbours }) {
   const pick = (list, cur, fn) => h('div', { class: 'seg' }, list.map(([v, l]) => h('button', { type: 'button', class: v === cur ? 'on' : '', 'aria-pressed': String(v === cur), text: l, onclick: () => fn(v) })));
   const card = (title, right, ...kids) => h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: title }), right), ...kids);
 
+  // Scope's service on the Pi adds these up from openHop's own records (hoptics_scope_chan.py). Waits until its counts are
+  // the ones we need; null when it has none to give, and then openHop's API is asked instead.
+  async function fromPi(live, ready) {
+    for (let i = 0; i < 80; i++) {
+      const c = (i ? await service.load() : service.st.snap || await service.load())?.channels;
+      if (!live() || !c || c.state === 'none') return null;
+      if (c.state === 'ok' && await ready(c, i)) return c;
+      await wait(1500);
+    }
+    throw new Error("Scope's service is still counting. Try again in a minute.");
+  }
+  // openHop holds a whole answer in memory, and a small Pi has little: ask for a few packets at a time, newest first.
+  // True when everything was read, false when it stopped at `max`.
+  async function packetsBack(path, from, to, max, live, add) {
+    const key = (r) => r.id ?? `${r.timestamp}|${r.packet_hash}|${r.transmitted}`; let end = to, got = 0, seen = new Set();
+    while (got < max) {
+      const rows = await api(`${path}limit=${BATCH}&start_timestamp=${from}&end_timestamp=${end}`, { timeout: 45000 });
+      if (!live()) return false;
+      if (!Array.isArray(rows)) throw new Error("openHop's packet list wasn't understood.");
+      const fresh = rows.filter((r) => !seen.has(key(r)));       // the last batch's final moment is read again, so nothing is skipped
+      add(fresh); got += fresh.length;
+      if (rows.length < BATCH) return true;
+      if (!fresh.length) return false;
+      end = rows[rows.length - 1].timestamp; seen = new Set(rows.filter((r) => r.timestamp === end).map(key));
+      await wait(100);
+    }
+    return false;
+  }
+
   // ---------- airtime ----------
   function airTab(box) {
     const my = token, live = () => alive() && token === my;
@@ -30,12 +60,18 @@ export function insightsView(root, { stats, neighbours }) {
       try {
         let c = S.air.get(hours);
         if (!c || force || Date.now() - c.at > 300000) {
-          const to = Math.floor(Date.now() / 1000), from = to - hours * 3600, T = airTally(from, to, stats()?.config?.radio, 24); let whole = false;
-          for (let i = 0; i < PAGES; i++) {
-            const rows = await api(`/api/bulk_packets?limit=${PAGE}&offset=${i * PAGE}&start_timestamp=${from}&end_timestamp=${to}`, { timeout: 45000 });
-            if (!live() || S.hours !== hours) return;
-            if (!Array.isArray(rows)) throw new Error("openHop's packet list wasn't understood.");
-            T.add(rows); if (rows.length < PAGE) { whole = true; break; }
+          const here = () => live() && S.hours === hours, radio = radioOf(stats()?.config?.radio), same = (x) => String(x.radio) === String(radio);
+          const p = await fromPi(here, async (x, i) => {
+            if (!('air' in x)) return true;                        // an older service is still running
+            if (!i && !same(x)) await saveConfig(() => ({ air_radio: radio }), { restart: false });
+            return same(x);
+          });
+          if (!here()) return;
+          let T, whole;
+          if (p?.air) { const from = p.at - hours * 3600; T = airFrom(p.air[hours], from, p.at, p.oldest); whole = p.oldest <= from + T.step; }
+          else {
+            const to = Math.floor(Date.now() / 1000), from = to - hours * 3600; T = airTally(from, to, stats()?.config?.radio, 24);
+            whole = await packetsBack('/api/bulk_packets?', from, to, AIR_MAX, here, T.add); if (!here()) return;
           }
           c = { T, whole, at: Date.now() }; S.air.set(hours, c);
         }
@@ -62,7 +98,7 @@ export function insightsView(root, { stats, neighbours }) {
             h('div', { class: 'in-air' }, h('div', { class: 'in-row head' }, h('span', { text: 'Type' }), h('span', { text: 'Share of airtime' }), h('span'), h('span', { text: 'Packets' })),
               r.types.map((t) => h('div', { class: 'in-row' }, h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[t.type] || 'raw'}`, text: t.type < 0 ? 'Unknown' : typeName(t.type) })),
                 h('span', { class: 'bar-track' }, h('i', { class: 'bar-fill', style: { width: `${Math.max(0.5, t.share * 100)}%` } })), h('span', { class: 'mono', text: pct(t.share) }), h('span', { class: 'mono dim', text: num(t.n) })))),
-            c.whole ? null : h('p', { class: 'fine', text: `A busy repeater: this covers the newest ${num(c.T.n)} packets, back to ${when(c.T.oldest)}.` }),
+            c.whole ? null : h('p', { class: 'fine', text: `This covers the newest ${num(c.T.n)} packets, back to ${when(c.T.oldest)}. Anything older isn't stored, or was too much to count.` }),
             h('p', { class: 'fine', text: "Airtime is how long each packet held the channel, worked out from its length and your radio settings. Repeat copies are the same packets heard again from other repeaters, as a share of what you heard. It counts only what your repeater could hear and send." })),
           card(S.hours === 24 ? 'Through the day' : 'Over time', h('span', { class: 'muted', text: '% of the time' }), timeChart(lines, { stack: true, unit: '%', fmt: (v) => num(v, 1), height: 240 }),
             h('div', { class: 'legend row' }, lines.map((l) => h('div', { class: 'lg' }, h('i', { class: 'wv', style: { background: l.color } }), l.name))))));
@@ -160,11 +196,8 @@ export function insightsView(root, { stats, neighbours }) {
   }
 
   // ---------- channels ----------
-  // The service on the Pi counts these from openHop's own records (hoptics_scope_chan.py), for the whole week. When it
-  // can't, openHop's API is asked instead: slower, and at most API_MAX packets.
-  const API_MAX = 8000;
   function chanTab(box) {
-    const my = token, live = () => alive() && token === my, wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const my = token, live = () => alive() && token === my;
     const names = (v) => [...new Set((Array.isArray(v) ? v : []).map(tidyChannel).filter(Boolean))].slice(0, 60);
     let mine = [], own = [], raw = null;
     const q = h('input', { class: 'search', maxlength: 31, placeholder: '#yourtown', 'aria-label': 'Channel name' });
@@ -180,33 +213,26 @@ export function insightsView(root, { stats, neighbours }) {
         if (live()) await load(S.chHours);
       } catch (e) { if (live()) fail(box, e, start); }
     }
-    // the service's counts, once they use the names we have now; null when it has none to give
-    async function counted(hours) {
-      for (let i = 0; i < 80; i++) {
-        const c = (i ? await service.load() : service.st.snap || await service.load())?.channels;
-        if (!live() || S.chHours !== hours) return null;
-        if (!c || c.state === 'none') return null;
-        if (c.state === 'ok' && c.windows && [...(c.names || [])].sort().join() === [...new Set([...mine, ...own])].sort().join()) return c;
-        await wait(1500);
-        if (i % 5 === 4) { const k = (await api('/api/plugins/settings?id=hoptics.scope'))?.config || {}; mine = names(k.chan_names); own = names(k.chan_own); }   // changed from another browser
-      }
-      throw new Error("Scope's service is still counting. Try again in a minute.");
-    }
+    // the service's counts, once they use the names we have now
+    const counted = (hours) => fromPi(() => live() && S.chHours === hours, async (c, i) => {
+      if (i % 5 === 4) { const k = (await api('/api/plugins/settings?id=hoptics.scope'))?.config || {}; mine = names(k.chan_names); own = names(k.chan_own); }   // changed from another browser
+      return c.windows && [...(c.names || [])].sort().join() === [...new Set([...mine, ...own])].sort().join();
+    });
     const load = async (hours) => {
       S.chHours = hours; draw(null);
       try {
         const c = await counted(hours); if (!live() || S.chHours !== hours) return;
-        if (c) { const w = c.windows[hours]; draw({ hours, since: c.since, at: c.at, ...w, L: w.rows.map(([name, code, n, hops, last, slots]) => ({ name, code, n, hops, last, slots })) }); return; }
+        if (c) { const w = c.windows[hours]; draw({ hours, since: c.since, at: c.at, ...w, L: w.rows.map(([name, code, n, hops, last, slots]) => ({ name, code, n, hops, last, slots: slots.map((v) => +v || 0) })) }); return; }
         const now = Date.now() / 1000;
         if (raw?.hours !== hours || now - raw.now > 300) {
-          const rows = await api(`/api/filtered_packets?type=5&limit=${API_MAX}&start_timestamp=${Math.floor(now - hours * 3600)}`, { timeout: 45000 });
-          if (!Array.isArray(rows)) throw new Error("openHop's packet list wasn't understood.");
-          raw = { rows: rows.reverse(), hours, now };                // oldest first, so a message counts from when it was first heard
+          const rows = [], here = () => live() && S.chHours === hours, whole = await packetsBack('/api/filtered_packets?type=5&', Math.floor(now - hours * 3600), Math.floor(now), CHAN_MAX, here, (l) => rows.push(...l));
+          if (!here()) return;
+          raw = { rows: rows.reverse(), hours, now, whole };                // oldest first, so a message counts from when it was first heard
         }
         if (!live() || S.chHours !== hours) return;
         const regions = (service.st.snap?.network?.settings?.net_regions || []).map(tidyChannel).filter(Boolean);
         const L = channelsHeard(raw.rows, [...new Set([...KNOWN, ...regions, ...own, ...mine])], { now: raw.now, hours, pathOf }), named = L.filter((c) => c.name).length;
-        draw({ hours, at: raw.now, since: raw.rows.length >= API_MAX ? +raw.rows[0].timestamp : 0, L, named, unknown: L.length - named, n: L.reduce((a, c) => a + c.n, 0) });
+        draw({ hours, at: raw.now, since: raw.whole ? 0 : +raw.rows[0]?.timestamp || 0, L, named, unknown: L.length - named, n: L.reduce((a, c) => a + c.n, 0) });
       } catch (e) { if (live() && S.chHours === hours) fail(box, e, () => load(hours)); }
     };
     const change = async (fn) => { try { draw(null); await setNames(fn); if (live()) await load(S.chHours); } catch (e) { if (live()) fail(box, e, start); } };

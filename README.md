@@ -93,14 +93,14 @@ Open **Insights** in the menu. Everything on it comes from your repeater's own r
 
 **Good to know**
 - Airtime is worked out from each packet's length and your radio settings, the same way the radio does it. It counts only what your repeater could hear and send. A packet your repeater passes on counts twice, once heard and once sent; openHop's own chart can count those as sent only, so its heard figure is lower.
-- On a very busy repeater, Airtime covers the newest 24,000 packets and says how far back that goes.
+- Scope's service adds up airtime and channels on the Pi, and refreshes them about every five minutes.
 - Before and after shows how well **you hear them**. For how well **they hear you**, use **Reach > Test a node** before and after the change.
 - A neighbour needs at least 20 readings on both sides to count. One neighbour moving can be a change at their end; most of them moving the same way points to yours.
 - Packets a day are counted from the packets openHop stored, minute by minute.
 - openHop keeps about a month of history unless you changed that, so older changes can't be compared.
 - The change log is kept in Scope's settings on the repeater, so everyone who signs in sees it. Added channel names are kept in your browser.
 - Channels are recognised by name only. Scope never opens a message on this page, and private channels stay unknown.
-- Channel counts cover the whole week: Scope's service keeps them up to date on the Pi. After a restart it needs a few seconds to a minute to count again. If it can't read openHop's records, the page asks openHop itself, which is slower and stops at 8,000 packets. Either way, a note says so when the counts don't cover the time you picked.
+- Channel counts cover the whole week: Scope's service keeps them up to date on the Pi. After a restart it needs a few seconds to a minute to count again. If it can't read openHop's records, the page asks openHop itself in small batches, which is slower and stops at 8,000 channel packets (24,000 for Airtime). Either way, a note says so when the counts don't cover the time you picked.
 
 ## Hoptics MT radios
 
@@ -168,7 +168,7 @@ Find your computer's address: Windows `ipconfig` (IPv4 Address), Mac `ipconfig g
 - The page itself is reachable by anyone who can reach your repeater, but it shows no data and can do nothing without your openHop login.
 - The page loads nothing from the internet (strict content policy), except OpenStreetMap pictures if you turn the street map on.
 - The service opens **no network port**. It writes its results where only signed-in openHop users can read them. It reaches out only to the services you turn on: weather, earthquakes, Hoptics Network, and your Meshtastic node.
-- To count channels, the service opens openHop's database file **read-only**, and the connection is locked to the packet records: it can't read the keys, messages, contacts or tokens kept in the same file.
+- To count channels and airtime, the service opens openHop's database file **read-only**, and the connection is locked to the packet records: it can't read the keys, messages, contacts or tokens kept in the same file.
 - Mesh names and messages are always shown as plain text, never run as code.
 - Hoptics Network is **read-only**: it never publishes or sends on the mesh. Connections are encrypted with the certificate checked; plain `ws://` and plain TCP are refused unless the server is on your own network, and a password is never sent unencrypted to the internet. Messages are size- and rate-capped and checked before use. For a CoreScope feed, Scope also reads that server's public observer list every 30 minutes to learn each observer's region (no redirects followed).
 - **Reach** only reads. It asks the CoreScope server you picked about one packet or node at a time, over https with the certificate checked and no redirects followed, with every reply size-capped and checked. That server sees your repeater's internet address and what you looked up. Reach sends on the mesh only when you press a button: **Send one advert and listen** sends a single flood advert, and **Send one trace** sends a single trace packet, at most one every 10 seconds.

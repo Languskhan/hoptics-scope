@@ -1,8 +1,8 @@
-"""Hoptics Scope: which channels the repeater heard, counted over the last week.
+"""Hoptics Scope: which channels the repeater heard over the last week, and what used the air over the last day.
 
 openHop hands its stored packets to a web page whole, a few thousand at a time, which takes a small Pi a long time and
-can't cover a busy week. This reads them straight from openHop's own database on the Pi instead: once for the past week,
-then only what is new each minute. It keeps counts, never message text: a channel is recognised by the 2-byte check on
+can't cover a busy week, and it can use up the Pi's memory. This reads them straight from openHop's own database on the Pi instead: once for the past week,
+then only what is new each minute. Airtime is added up inside the database. It keeps counts, never message text: a channel is recognised by the 2-byte check on
 the packet, and nothing is ever decrypted.
 
 The same database holds keys and tokens, so the connection is opened read-only and may read the packets table and
@@ -26,6 +26,7 @@ except ImportError:              # a Python built without it: the page uses open
 WINDOWS = (24, 72, 168)          # hours
 SPAN = 168 * 3600
 SLOTS = 24
+AIR = (1, 6, 24)                 # hours
 CHUNK = 400                      # rows per read, with a pause between: openHop is using the same Pi
 MAX_MSGS = 40000                 # about 10 MB; a busier mesh covers less than the week, and the page says so
 MAX_ROWS = 80                    # channels listed per window
@@ -54,6 +55,42 @@ def regions_of(raw):
     v = raw.get("net_regions")
     tidy = ("#" + x.strip().lower().lstrip("#") for x in (v if isinstance(v, list) else [])[:50] if isinstance(x, str))
     return tuple(x for x in tidy if NAME.fullmatch(x))
+
+
+def radio_of(raw):
+    """The repeater's radio settings, saved by the page: (spreading factor, bandwidth in Hz, coding rate, preamble) or None."""
+    v = raw.get("air_radio")
+    if not (isinstance(v, list) and len(v) == 4 and all(type(x) in (int, float) and math.isfinite(x) for x in v)):
+        return None
+    sf, bw, cr, pre = v
+    return (int(sf), bw, cr, pre) if 5 <= sf <= 12 and 1000 <= bw <= 2e6 and 5 <= cr <= 8 and 1 <= pre <= 65535 else None
+
+
+def airtime_ms(size, radio):
+    """How long a packet of `size` bytes holds the channel. The same sum as airtimeMs in frontend/src/insightlib.js."""
+    sf, bw, cr, pre = radio
+    sym = 2 ** sf / bw
+    bits = 8 * size + 16 - 4 * sf + (0 if sf <= 6 else 8) + 20
+    return (pre + (6.25 if sf <= 6 else 4.25) + 8 + math.ceil(max(bits, 0) / (4 * (sf - 2) if sym * 1000 >= 16 else 4 * sf)) * cr) * sym * 1000
+
+
+def airtime(con, radio, hours, now):
+    """Airtime by packet type: [type, packets, ms heard, ms sent, [ms in each slot]]. SQLite does the grouping, so no packets are held here."""
+    start, step = now - hours * 3600, hours * 3600 / SLOTS
+    types, memo, copies = {}, {}, 0.0
+    for slot, kind, size, sent, heard, dup, n in con.execute(
+            "SELECT min(?, CAST((timestamp - ?) / ? AS INTEGER)), type, length, transmitted != 0, "
+            "transmitted = 0 OR rx_radio_id IS NOT NULL OR ifnull(rssi, 0) != 0 OR ifnull(snr, 0) != 0, is_duplicate != 0, count(*) "
+            "FROM packets WHERE timestamp >= ? AND timestamp <= ? GROUP BY 1, 2, 3, 4, 5, 6", (SLOTS - 1, start, step, start, now)):
+        size = max(1, min(512, size)) if isinstance(size, int) and size else 32
+        ms = memo.setdefault(size, airtime_ms(size, radio)) * n
+        t = types.setdefault(kind if isinstance(kind, int) and 0 <= kind <= 15 else -1, [0, 0.0, 0.0, [0.0] * SLOTS])
+        t[0] += n
+        t[1] += ms if heard else 0
+        t[2] += ms if sent else 0
+        t[3][slot] += ms * (bool(heard) + bool(sent))
+        copies += ms if dup and heard else 0
+    return {"copies": round(copies), "types": [[k, n, round(h), round(s), [round(x) for x in b]] for k, (n, h, s, b) in types.items()]}
 
 
 def key_of(name):
@@ -136,19 +173,19 @@ class Tally:
 
 
 class Channels(threading.Thread):
-    """Keeps the counts current on its own thread, so a slow SD card never holds up the service. Daemon."""
+    """Keeps the counts current, channels and airtime, on its own thread, so a slow SD card never holds up the service. Daemon."""
 
     def __init__(self, data, raw):
         super().__init__(daemon=True, name="hoptics-channels")
         self.data = data
         self.wake, self.stop, self.fresh = threading.Event(), threading.Event(), threading.Event()
         self.lock = threading.Lock()
-        self.want = (names_of(raw), regions_of(raw))
+        self.want = (names_of(raw), regions_of(raw), radio_of(raw))
         self.snap = {"state": "reading", "names": []}
 
     # ------------------------------------------------ called by the service's main loop
-    def names(self, raw):
-        want = (names_of(raw), regions_of(raw))
+    def settings(self, raw):
+        want = (names_of(raw), regions_of(raw), radio_of(raw))
         with self.lock:
             if want == self.want:
                 return
@@ -174,7 +211,8 @@ class Channels(threading.Thread):
         con = open_db(find_db(self.data))
         try:
             top = con.execute("SELECT max(id) FROM packets").fetchone()[0] or 0
-            oldest = con.execute("SELECT timestamp FROM packets ORDER BY timestamp LIMIT 1").fetchone()
+            # a Pi without a clock battery can store a few packets as 1970 before it learns the time
+            oldest = con.execute("SELECT timestamp FROM packets WHERE timestamp > 1600000000 ORDER BY timestamp LIMIT 1").fetchone()
             if last is None:
                 first = con.execute("SELECT id FROM packets WHERE timestamp >= ? ORDER BY timestamp LIMIT 1", (now - SPAN,)).fetchone()
                 last = first[0] - 1 if first else top
@@ -190,6 +228,17 @@ class Channels(threading.Thread):
         finally:
             con.close()
 
+    def air(self, radio, now):
+        """On its own, so a database without one of these columns only costs the airtime."""
+        try:
+            con = open_db(find_db(self.data))
+            try:
+                return {str(h): airtime(con, radio, h, now) for h in AIR}
+            finally:
+                con.close()
+        except Exception:
+            return None
+
     def run(self):
         tally = last = used = None
         shown, fails = 0.0, 0
@@ -198,7 +247,7 @@ class Channels(threading.Thread):
             with self.lock:
                 want = self.want
             try:
-                if want != used:                       # new names: go through the week again and name what can be named
+                if not used or want[:2] != used[:2]:   # new names: go through the week again and name what can be named
                     tally, last = Tally((*KNOWN, *want[1], *want[0])), None
                 now = time.time()
                 last, oldest = self.read(tally, last, now)
@@ -207,8 +256,9 @@ class Channels(threading.Thread):
                 now = time.time()
                 tally.expire(max(now - SPAN, oldest - 1))    # older than a week, or openHop's history was cleared
                 if want != used or now - shown >= 300:       # the page doesn't need every minute, and the SD card is spared
-                    self._publish({"state": "ok", "at": int(now), "since": int(max(oldest, tally.cut)), "names": list(want[0]),
-                                   "windows": {str(h): tally.window(h, now) for h in WINDOWS}})
+                    self._publish({"state": "ok", "at": int(now), "oldest": int(oldest), "since": int(max(oldest, tally.cut)), "names": list(want[0]),
+                                   "windows": {str(h): tally.window(h, now) for h in WINDOWS},
+                                   "radio": want[2], "air": self.air(want[2], int(now)) if want[2] else None})
                     shown = now
                 used, fails = want, 0
             except Exception:                          # no database, no access, or a layout this doesn't know: say so, keep trying

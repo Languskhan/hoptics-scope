@@ -62,15 +62,16 @@ def reach_runtime(rt):
     else: rt["network"] = {"settings": {"net_source": "off"}, "state": "off"}
     rt["channels"] = CHAN.snapshot(); rt["reach"] = REACH.snapshot(_col.live_hops()); return rt
 GRP = ['112bf9921f44c6cfdd089f67352929deb5eb2b', 'd9b4009e3cf004c20fd4d00af259a0c73a5dc22a647ac92e8817cdbc93815bad91e705', '86a4cdbb4c4a9b0b21d6a78ff9af97d2210a8a']
-BULK = [dict(pkt(i), timestamp=now - i * 14, length={4: 130, 5: 60, 2: 50}.get(pkt(i)["type"], 20), rx_radio_id="r0", packet_hash="%016X" % (i // 2), payload=GRP[i // 2 % 5 % 3]) for i in range(9000)]
+BULK = [dict(pkt(i), id=9000 - i, timestamp=now - i * 14, length={4: 130, 5: 60, 2: 50}.get(pkt(i)["type"], 20), rx_radio_id="r0", packet_hash="%016X" % (i // 2), payload=GRP[i // 2 % 5 % 3]) for i in range(9000)]
 for x in BULK: x["length"] = {4: 130, 5: 60, 2: 50}.get(x["type"], 20)
 # Channels: the real reader on a small database made from the same packets (REACH_OFF=1 has none, so the page asks the API)
 import pathlib, sqlite3, tempfile
 import hoptics_scope_chan as hc
 _root = pathlib.Path(tempfile.mkdtemp()); (_root / 'p' / 'x' / 'data').mkdir(parents=True); NAMES = {}
 if not OFF:
-    _db = sqlite3.connect(_root / 'repeater.db'); _db.execute('CREATE TABLE packets (id INTEGER PRIMARY KEY, timestamp REAL, type INTEGER, route INTEGER, packet_hash TEXT, payload TEXT, original_path TEXT)')
-    _db.executemany('INSERT INTO packets (timestamp, type, route, packet_hash, payload, original_path) VALUES (?,?,?,?,?,?)', [(x["timestamp"], x["type"], x["route"], x["packet_hash"], x["payload"], x.get("original_path")) for x in reversed(BULK)]); _db.commit(); _db.close()
+    _c = 'timestamp type route length rssi snr transmitted is_duplicate rx_radio_id packet_hash payload original_path'.split()
+    _db = sqlite3.connect(_root / 'repeater.db'); _db.execute(f"CREATE TABLE packets (id INTEGER PRIMARY KEY, {', '.join(_c)})")
+    _db.executemany(f"INSERT INTO packets ({', '.join(_c)}) VALUES ({','.join('?' * len(_c))})", [[x.get(k) for k in _c] for x in reversed(BULK)]); _db.commit(); _db.close()
 CHAN = hc.Channels(str(_root / 'p' / 'x' / 'data'), {}); CHAN.start()
 CHANGES = [{"id": "c1", "t": now - 3 * 86400 - 900, "text": "New 8 dBi antenna <b>on the roof</b>"}, {"id": "c2", "t": now - 3600, "text": "Swapped the coax"}]
 class H(SimpleHTTPRequestHandler):
@@ -82,8 +83,7 @@ class H(SimpleHTTPRequestHandler):
         Q = dict(x.split('=') for x in q.split('&') if '=' in x)
         if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], dropped_packets=11500, transmitted_packets=6200, total_packets=int(hrs * (500 if hrs < 72 else 460)))})
         if p == '/api/airtime_data': return self.j({"success": True, "data": [{"timestamp": x["timestamp"], "length": x["length"], "transmitted": x["transmitted"]} for x in BULK if float(Q['start_timestamp']) <= x["timestamp"] <= float(Q['end_timestamp'])]})
-        if p == '/api/bulk_packets': o, n = int(Q['offset']), int(Q['limit']); return self.j({"success": True, "data": [x for x in BULK if x["timestamp"] >= float(Q['start_timestamp'])][o:o + n]})
-        if p == '/api/filtered_packets': return self.j({"success": True, "data": [x for x in BULK if x["type"] == int(Q['type']) and x["timestamp"] >= float(Q['start_timestamp'])]})
+        if p in ('/api/bulk_packets', '/api/filtered_packets'): return self.j({"success": True, "data": [x for x in BULK if ('type' not in Q or x["type"] == int(Q['type'])) and float(Q['start_timestamp']) <= x["timestamp"] <= float(Q['end_timestamp'])][:int(Q['limit'])]})
         if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "active": i % 3 > 0, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})
         if p == '/api/neighbor_link_history':
             i = (CODES + ["FFEE"]).index(Q['peer_hash']); ch = now - 3 * 86400 - 900   # the logged antenna change
@@ -122,7 +122,7 @@ class H2(H):
             t = json.loads(b); time.sleep(.6)
             if len(t['path']) == 1 and t['path'][0] == CODES[1]: return self.j({"success": False, "error": "Trace timeout after 13s"})
             return self.j({"success": True, "data": {"path": ["0x5e29"] + ["0x" + c.lower() for c in t['path']] + ["0x5e29"], "path_snrs": [(30 - 9 * i) & 255 for i in range(len(t['path']))], "snr_db": 6.5, "rtt_ms": 2210.4}})
-        if self.path.startswith('/api/plugins/settings'): cf = json.loads(b).get('config') or {}; REACH.ask(hr.ask_config(cf)); NAMES.update({k: v for k, v in cf.items() if k in ('chan_names', 'chan_own')}); CHAN.names(NAMES)
+        if self.path.startswith('/api/plugins/settings'): cf = json.loads(b).get('config') or {}; REACH.ask(hr.ask_config(cf)); NAMES.update({k: v for k, v in cf.items() if k in ('chan_names', 'chan_own', 'air_radio')}); CHAN.settings(NAMES)
         if self.path.startswith('/api/send_advert'): FAKE.advert(ME, 'Bluffs <b>G3</b>', LAT, LON)
         self.j({'success': True})
 

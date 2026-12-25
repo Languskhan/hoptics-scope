@@ -5,8 +5,12 @@ import { hmac } from '../node_modules/@noble/hashes/esm/hmac.js';
 
 // ---------- airtime ----------
 // How long one packet of `len` bytes holds the channel, in ms: the Semtech formula as RadioLib (and so MeshCore) uses it.
-export function airtimeMs(len, { spreading_factor: sf = 9, bandwidth: bw = 62500, coding_rate: cr = 5, preamble_length: pre = 17 } = {}) {
-  sf = Math.max(5, Math.min(12, Math.trunc(+sf) || 9)); bw = +bw || 62500; cr = +cr || 5; if (cr < 5) cr += 4; pre = +pre || 8;
+export function radioOf({ spreading_factor: sf = 9, bandwidth: bw = 62500, coding_rate: cr = 5, preamble_length: pre = 17 } = {}) {
+  cr = +cr || 5;
+  return [Math.max(5, Math.min(12, Math.trunc(+sf) || 9)), +bw || 62500, cr < 5 ? cr + 4 : cr, +pre || 8];
+}
+export function airtimeMs(len, radio) {
+  const [sf, bw, cr, pre] = radioOf(radio);
   const sym = 2 ** sf / bw, low = sym * 1000 >= 16;
   const bits = 8 * len + 16 - 4 * sf + (sf <= 6 ? 0 : 8) + 20;
   return (pre + (sf <= 6 ? 6.25 : 4.25) + 8 + Math.ceil(Math.max(bits, 0) / (low ? 4 * (sf - 2) : 4 * sf)) * cr) * sym * 1000;
@@ -28,6 +32,15 @@ export function airTally(from, to, radio, slots = 24) {
       const b = bins[Math.min(slots - 1, Math.floor((t - from) / step))]; b.set(k, (b.get(k) || 0) + used);
     }
   };
+  return T;
+}
+// The same total from what Scope's service added up on the Pi: {copies, types: [[type, n, heard, sent, [ms in each slot]]]}.
+export function airFrom({ copies, types }, from, to, oldest = from) {
+  const T = airTally(from, to, undefined, types[0]?.[4].length || 24); T.copies = copies; T.oldest = Math.max(from, oldest);
+  for (const [type, n, heard, sent, slots] of types) {
+    T.types.set(type, { type, n, heard, sent, ms: heard + sent }); T.n += n; T.heard += heard; T.sent += sent;
+    slots.forEach((ms, i) => { if (ms) T.bins[i].set(type, ms); });
+  }
   return T;
 }
 // `whole` is false when only the newest part of the window could be read; shares are then of that part.

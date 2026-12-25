@@ -3,7 +3,7 @@
 Fetches weather (NWS) and earthquake (USGS) alerts for the configured area,
 optionally follows Hoptics Network (hoptics_scope_net) and a Meshtastic node on
 the Pi (hoptics_scope_mesh), looks up where packets went (hoptics_scope_reach),
-counts the channels heard (hoptics_scope_chan), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+counts the channels heard and the airtime used (hoptics_scope_chan), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
 users can read (GET /api/plugins/runtime). It opens no network port. It never
 transmits on MeshCore; on Meshtastic it sends only the text messages you send from
 Scope's chat (alerts are always a manual button).
@@ -32,7 +32,7 @@ try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.8.20"
+    VERSION = "0.8.21"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -293,7 +293,7 @@ def main():
             raw = read_raw_config()
             mt.take_outbox(mesh.outbox(raw.get("mt_outbox")))
             rch.ask(reach.ask_config(raw))
-            chans.names(raw)
+            chans.settings(raw)
             mine = net.net_config(raw)["net_mine"]      # "my boards" changes apply live: no restart, so the feed stays connected
             if mine != ncfg["net_mine"]:
                 ncfg["net_mine"] = mine
