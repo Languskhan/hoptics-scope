@@ -93,7 +93,7 @@ export const SNR_LIMIT = { 5: -2.5, 6: -5, 7: -7.5, 8: -10, 9: -12.5, 10: -15, 1
 export function testVerdict(f, { sf = 9, local = null, server = true } = {}) {
   const tips = [], n = f?.direct.length || 0, limit = SNR_LIMIT[sf] ?? -12.5;
   const heard = n + (local && local.hops === 0 ? 1 : 0);
-  if (!f?.observers.length && !local) {
+  if (!heard && !f?.observers.length && !f?.hops?.length && !local) {
     return { tone: 'bad', title: 'Nobody heard it', tips: ['Check that its frequency, bandwidth, spreading factor and coding rate match your mesh exactly.', 'Make sure the antenna is on tight, and is made for your band.', 'Send a flood advert, not a zero-hop one, then test again.',
       server ? 'It may still be getting out: only repeaters, and observers on your chosen server, can show up here.' : 'No server is set, so only your own repeater could show up here.'] };
   }

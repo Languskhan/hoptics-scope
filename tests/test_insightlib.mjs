@@ -1,7 +1,7 @@
 // Airtime, before/after, channels and trace sums. Run: node tests/test_insightlib.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { airtimeMs, airTally, airSum, changeWindow, sides, compare, median, channelsHeard, channelKey, tidyChannel, KNOWN, thereAndBack, traceBytes, traceLegs, DAY } from '../frontend/src/insightlib.js';
+import { airtimeMs, airTally, airSum, changeWindow, sides, compare, mergePeers, median, channelsHeard, channelKey, tidyChannel, KNOWN, thereAndBack, traceBytes, traceLegs, DAY } from '../frontend/src/insightlib.js';
 
 // same answers as openHop's own estimator (openhop_core 1.1.4 calculate_lora_airtime_ms)
 for (const [l, sf, bw, cr, p, ms] of JSON.parse(readFileSync(new URL('./fixtures_airtime.json', import.meta.url)))) assert(Math.abs(airtimeMs(l, { spreading_factor: sf, bandwidth: bw, coding_rate: cr, preamble_length: p }) - ms) < 1e-6, `${l} ${sf} ${bw} ${cr}`);
@@ -24,6 +24,8 @@ const P = (b1, a1, n = 50, m = 50) => ({ before: { n, snr: b1 }, after: { n: m, 
 let c = compare([P(1, 4), P(2, 4), P(0, 0.5), P(5, null, 50, 0), P(null, 3, 0, 50), P(1, 9, 5, 50)], { before: -110, after: -104 });
 assert.equal(c.tone, 'good'); assert.equal(c.d, 2); assert.equal(c.both, 3); assert.equal(c.lost, 1); assert.equal(c.fresh, 1); assert.equal(c.noisier, 6);
 assert.equal(compare([P(4, 1), P(4, 1)]).tone, 'warn'); assert.equal(compare([P(4, 4.2), P(4, 3.9)]).title, 'About the same'); assert.match(compare([P(1, 9)]).title, /Not enough/); assert.match(compare([]).title, /Not enough/);
+const mg = mergePeers([{ id: 'a', name: 'A', guess: true, before: { n: 10, snr: 2 }, after: { n: 0, snr: null } }, { id: 'b', before: { n: 1, snr: 1 }, after: { n: 1, snr: 1 } }, { id: 'a', name: 'A', guess: false, before: { n: 30, snr: 6 }, after: { n: 5, snr: 4 } }]);
+assert.equal(mg.length, 2); assert.deepEqual([mg[0].before, mg[0].after, mg[0].guess], [{ n: 40, snr: 5 }, { n: 5, snr: 4 }, false]);
 assert.equal(median([3, 1, NaN, 2]), 2); assert.equal(median([]), null);
 
 // channels: packets made with an independent AES/HMAC implementation

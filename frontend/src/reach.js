@@ -246,6 +246,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
         if (!x) return;
         const s = JSON.stringify([x.f.hops.length, x.f.observers.length, x.local, done]); if (s === sig) return; sig = s;
         const ln = testLine(x.f, x.local), v = testVerdict(x.f, { sf: sf(), local: x.local, server: !!server() }), prev = (past()[x.tg.name] || []).at(done ? -2 : -1);
+        if (!done && v.tone === 'bad') return;      // no report yet isn't an answer yet
         const vs = (k, unit) => { if (!prev || typeof prev[k] !== 'number' || ln[k] == null) return ''; const d = ln[k] - prev[k]; const t = unit ? dist(Math.abs(d)) : num(Math.abs(d)); return Math.abs(d) < (unit ? 0.2 : 1) ? ' (same as last time)' : ` (${t} ${d > 0 ? 'more' : 'less'} than last time)`; };
         const near = [...x.f.direct, ...(x.local?.hops === 0 ? [{ name: me.name, km: kmBetween(x.tg, me), guess: false, snr: x.local.snr }] : [])].sort((a, b) => (b.km ?? -1) - (a.km ?? -1));
         clear(result).append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: x.tg.name || 'Node test' }), h('span', { class: 'muted', text: done ? `Tested ${clock(Date.now() / 1000)}` : 'So far' })),

@@ -3,7 +3,7 @@
 import { h, clear, api, saveConfig, service, prefs, randomId, typeName, PAYLOAD_KEY, num, ago, clock } from './core.js';
 import { timeChart } from './charts.js';
 import { pathOf } from './reachlib.js';
-import { airTally, airSum, changeWindow, sides, compare, median, channelsHeard, tidyChannel, KNOWN, DAY } from './insightlib.js';
+import { airTally, airSum, changeWindow, sides, compare, mergePeers, median, channelsHeard, tidyChannel, KNOWN, DAY } from './insightlib.js';
 
 const TABS = [['air', 'Airtime'], ['change', 'Before and after'], ['chan', 'Channels']];
 const S = { tab: 'air', air: new Map(), hours: 24, chans: null, chHours: 24, open: '', cmp: new Map() };
@@ -18,6 +18,7 @@ export function insightsView(root, { stats, neighbours }) {
   root.append(h('div', { class: 'toolbar glass' }, tabs, h('span', { class: 'muted', text: "From your repeater's own records. Nothing here transmits." })), body);
   const minis = (list, cls = '') => h('div', { class: `mini-stats ${cls}` }, list.map(([l, v]) => h('div', { class: 'mini' }, h('span', { text: l }), h('b', { text: v }))));
   const fail = (box, e, again) => clear(box).append(h('div', { class: 'verdict t-warn' }, h('b', { text: "That didn't work" }), h('p', { text: e.message }), h('button', { class: 'btn ghost sm', type: 'button', onclick: again, text: 'Try again' })));
+  const slow = () => h('p', { class: 'dim', text: 'Reading your repeater\'s records. This can take 10 seconds or more on a small Pi.' });
   const pick = (list, cur, fn) => h('div', { class: 'seg' }, list.map(([v, l]) => h('button', { type: 'button', class: v === cur ? 'on' : '', 'aria-pressed': String(v === cur), text: l, onclick: () => fn(v) })));
   const card = (title, right, ...kids) => h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: title }), right), ...kids);
 
@@ -44,7 +45,7 @@ export function insightsView(root, { stats, neighbours }) {
     const COL = ['var(--c1)', '#9b8cff', '#ff8fb1', '#3ee08f', '#7f8ea3'];
     function paintBox(c) {
       const seg = pick([[1, '1h'], [6, '6h'], [24, '24h']], S.hours, (v) => load(v));
-      if (!c) { clear(box).append(card('What uses the air', seg, h('div', { class: 'skel' }))); return; }
+      if (!c) { clear(box).append(card('What uses the air', seg, h('div', { class: 'skel' }), slow())); return; }
       const r = airSum(c.T, c.whole);
       if (!c.T.n) { clear(box).append(card('What uses the air', seg, h('div', { class: 'empty big', text: 'No packets in this time.' }))); return; }
       const top = r.types.slice(0, 4), rest = new Set(r.types.slice(4).map((t) => t.type)), slot = c.T.step * 10;   // % of each slot
@@ -103,7 +104,7 @@ export function insightsView(root, { stats, neighbours }) {
       const x = list.find((y) => y.id === S.open), now = Date.now() / 1000; clear(out); if (!x) return;
       const w = changeWindow(x.t, now), head = (right) => [x.text, h('span', { class: 'muted', text: right })];
       if (!w.days) { out.append(card(...head(when(x.t)), h('div', { class: 'verdict t-c1' }, h('b', { text: 'Too soon to tell' }), h('p', { text: `Come back after ${when(x.t + DAY)}. It compares whole days, because the mesh is busier at some hours than others.` })))); return; }
-      out.append(card(...head('Adding it up'), h('div', { class: 'skel' })));
+      out.append(card(...head('Adding it up'), h('div', { class: 'skel' }), slow()));
       const still = () => live() && S.open === x.id;
       try {
         let c = S.cmp.get(x.id);
@@ -115,19 +116,19 @@ export function insightsView(root, { stats, neighbours }) {
     async function gather(x, w, now, still) {
       const hours = Math.ceil((now - w.from) / 3600) + 1, near = neighbours().filter((n) => n.repeater);
       const L = (await api('/api/neighbor_links?limit=500'))?.links || [];
-      const use = L.filter((l) => l && /^[0-9a-f]{2,8}$/i.test(l.peer_hash || '')).sort((a, b) => (b.sample_count || 0) - (a.sample_count || 0)).slice(0, 14), peers = [];
+      const use = L.filter((l) => l && /^[0-9a-f]{2,8}$/i.test(l.peer_hash || '')).sort((a, b) => (b.sample_count || 0) - (a.sample_count || 0)).slice(0, 20), peers = [];
       for (const l of use) {
         const d = await api(`/api/neighbor_link_history?peer_hash=${l.peer_hash}&path_hash_size=${+l.path_hash_size || 1}&hours=${hours}&bucket_seconds=3600&limit=5000`, { timeout: 30000 });
         if (!still()) return null;
         const m = near.filter((n) => n.pk.toLowerCase().startsWith(l.peer_hash.toLowerCase())), best = m.length === 1 ? m[0] : m.filter((n) => n.zero).length === 1 ? m.find((n) => n.zero) : null;
-        peers.push({ name: best ? best.name.trim() : `Code ${l.peer_hash.toUpperCase()}`, guess: !!best && m.length > 1, ...sides(d?.buckets, w, x.t) });
+        peers.push({ id: best ? best.pk : l.peer_hash.toUpperCase(), name: best ? best.name.trim() : `Code ${l.peer_hash.toUpperCase()}`, guess: !!best && m.length > 1, ...sides(d?.buckets, w, x.t) });
       }
       const N = ((await api(`/api/noise_floor_history?hours=${hours}`, { timeout: 45000 }))?.history || []).filter((p) => Number.isFinite(p?.noise_floor_dbm));
       if (!still()) return null;
       const noise = { before: median(N.filter((p) => p.timestamp >= w.from && p.timestamp < x.t).map((p) => p.noise_floor_dbm)), after: median(N.filter((p) => p.timestamp > x.t && p.timestamp <= w.to).map((p) => p.noise_floor_dbm)) };
       const count = async (t) => { const hh = Math.round((now - t) / 3600); return hh < 1 ? 0 : Number((await api(`/api/packet_stats?hours=${hh}`, { timeout: 30000 }))?.total_packets) || 0; };
       const c0 = await count(w.from), c1 = await count(x.t), c2 = await count(w.to);
-      return { r: compare(peers, noise), noise, heard: { before: (c0 - c1) / w.days, after: (c1 - c2) / w.days } };
+      return { r: compare(mergePeers(peers), noise), noise, heard: { before: (c0 - c1) / w.days, after: (c1 - c2) / w.days } };
     }
     function draw(x, w, { r, noise, heard }) {
       const d1 = (v) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${num(Math.abs(v), 1)} dB`, order = { both: 0, new: 1, lost: 2, few: 3 };
@@ -167,7 +168,7 @@ export function insightsView(root, { stats, neighbours }) {
     q.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     function draw(d) {
       const seg = pick([[24, '24h'], [72, '3d'], [168, '7d']], S.chHours, load);
-      if (!d) { clear(box).append(card('Channels heard', seg, h('div', { class: 'skel' }))); return; }
+      if (!d) { clear(box).append(card('Channels heard', seg, h('div', { class: 'skel' }), slow())); return; }
       const regions = (service.st.snap?.network?.settings?.net_regions || []).map(tidyChannel).filter(Boolean);
       const L = channelsHeard(d.rows, [...new Set([...KNOWN, ...regions, ...d.own, ...mine()])], { now: d.now, hours: d.hours, pathOf }), named = L.filter((c) => c.name), top = Math.max(1, ...L.flatMap((c) => c.slots));
       const spark = (s) => h('svg', { class: 'in-sp', viewBox: '0 0 96 22', preserveAspectRatio: 'none', 'aria-hidden': 'true' }, s.map((v, i) => (v ? h('rect', { x: i * 4, width: 3, y: 22 - Math.max(2, (v / top) * 22), height: Math.max(2, (v / top) * 22), rx: 1 }) : null)));

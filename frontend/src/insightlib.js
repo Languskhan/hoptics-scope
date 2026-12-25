@@ -53,6 +53,12 @@ export function sides(rows, { from, to }, t) {
   const f = (x) => ({ n: x.n, snr: x.n ? x.sum / x.n : null });
   return { before: f(S.b), after: f(S.a) };
 }
+// One neighbour can show up under a short and a long path code: add its rows up, weighted by readings.
+export function mergePeers(list) {
+  const by = new Map(), add = (x, y) => { const n = x.n + y.n; return { n, snr: n ? ((x.snr ?? 0) * x.n + (y.snr ?? 0) * y.n) / n : null }; };
+  for (const p of list) { const o = by.get(p.id); by.set(p.id, o ? { ...o, guess: o.guess && p.guess, before: add(o.before, p.before), after: add(o.after, p.after) } : p); }
+  return [...by.values()];
+}
 export const ENOUGH = 20;                              // readings on each side before a neighbour counts
 export function compare(peers, noise) {
   const rows = peers.map((p) => { const b = p.before, a = p.after, ok = b.n >= ENOUGH && a.n >= ENOUGH; return { ...p, d: ok ? a.snr - b.snr : null, state: ok ? 'both' : b.n >= ENOUGH && !a.n ? 'lost' : a.n >= ENOUGH && !b.n ? 'new' : 'few' }; });

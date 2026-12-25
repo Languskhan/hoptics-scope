@@ -42,6 +42,7 @@ assert.deepEqual(pathOf('{"a":1}'), []); assert.deepEqual(pathOf('[1,"zz","<b>"]
 
 // verdicts
 assert.equal(testVerdict(null).title, 'Nobody heard it');
+assert.equal(testVerdict({ observers: [], hops: [{}, {}], direct: [{ snr: null }, { snr: null }] }, { server: false }).title, 'Getting out', 'echoes count without any observer');
 const mk = (direct, size = 2) => ({ direct, observers: [{}], size });
 assert.equal(testVerdict(mk([{ snr: 5 }, { snr: 1 }, { snr: null }])).title, 'Working well');
 assert.equal(testVerdict(mk([{ snr: 5 }, { snr: 1 }])).title, 'Getting out');
