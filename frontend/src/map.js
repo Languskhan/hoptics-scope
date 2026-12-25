@@ -46,7 +46,9 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   const amp = 4 + Math.min(6, bw / 50000);                       // wider sweep for wider BW
   chip.append(h('b', { text: 'LoRa chirp · your settings' }), h('span', { text: `SF${sf} · ${bw / 1000} kHz · CR 4/${cr}` }), h('span', { text: 'Dotted trail = likely route (short hop code matched more than one repeater)' }));
 
+  const fading = new Set();                          // trails still fading out
   function draw() {
+    for (const el of fading) el.remove(); fading.clear();   // a moved map would leave old trails in the wrong place
     const r = wrap.getBoundingClientRect(); W = r.width || 800; H = r.height || 600;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
     if (useTiles) drawTiles();
@@ -150,11 +152,11 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   // Packets other observers report: each new step of a packet's route flies from the repeater before it.
   const drawn = new Map();                           // packet -> steps already shown
   function onNet(sn) {
-    const recent = sn?.network?.recent;
-    if (!recent || prefs.get('netOnMap') === false) return;
+    const live = sn?.network?.live, all = (prefs.get('netOnMap') ?? 'all') === 'all';
+    if (!Array.isArray(live) || prefs.get('netOnMap') === false) return;
     const places = sn.reach?.places || {}, now = performance.now();
-    for (const r of recent) {
-      if (!Array.isArray(r.tree)) continue;
+    for (const r of live) {
+      if (!Array.isArray(r.tree) || (!all && !r.near)) continue;
       const from = drawn.get(r.hash) || 0;
       if (r.tree.length <= from) continue;
       drawn.delete(r.hash); drawn.set(r.hash, r.tree.length); if (drawn.size > 200) drawn.delete(drawn.keys().next().value);
@@ -166,8 +168,9 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
         const list = pl ? pl.c.map(([name, lat, lon]) => ({ name, lat, lon })) : located.filter((n) => !n.mt && n.repeater && n.pk.toLowerCase().startsWith(c.toLowerCase()));
         const n = self.key.startsWith(c.toUpperCase()) && self.key ? { ...me, guess: false } : choose(list, pl ? pl.sure : c.length > 2, prev);
         pos[i] = okCoord(n) ? n : prev;
-        if (i < from || !prev || pos[i] === prev || netN >= MAX_NET) return;
+        if (i < from || pos[i] === prev || netN >= MAX_NET) return;
         if (base < 0) base = depth[i];
+        if (!prev) { const p = pos[i]; setTimeout(() => { if (wrap.isConnected) ring(p.lat, p.lon, 'net'); }, start - now); return; }   // where it was first picked up
         active.push({ chain: [[prev.lat, prev.lon], [n.lat, n.lon]], t0: start + Math.max(0, depth[i] - base) * 900, segMs: 900, tone: 'net', net: true, el: null, seg: -1, guess: n.guess }); netN += 1;
       });
     }
@@ -182,7 +185,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
     for (let i = active.length - 1; i >= 0; i--) {
       const a = active[i], k = (now - a.t0) / a.segMs, seg = Math.floor(k);
       if (k < 0) continue;
-      if (seg >= a.chain.length - 1) { a.el?.remove(); active.splice(i, 1); if (a.net) netN -= 1; const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
+      if (seg >= a.chain.length - 1) { if (a.el && (a.net || a.tone === 'sent')) { const el = a.el; el.classList.add('left'); fading.add(el); setTimeout(() => { el.remove(); fading.delete(el); }, 5000); } else a.el?.remove(); active.splice(i, 1); if (a.net) netN -= 1; const end = a.chain.at(-1); if (!a.faded) ring(end[0], end[1], a.tone); continue; }
       if (seg !== a.seg && seg > 0) { const hop = a.chain[seg]; ring(hop[0], hop[1], a.tone); }
       a.seg = seg;
       const [x1, y1] = P(...a.chain[seg]), [x2, y2] = P(...a.chain[seg + 1]);

@@ -641,7 +641,7 @@ views.settings = (root) => {
       opt('units', 'Distance', [['mi', 'Miles'], ['km', 'Kilometres']]),
       opt('temp', 'Temperature', [['C', '°C'], ['F', '°F']]),
       opt('tiles', 'Street map on the maps', [[false, 'Off (private)'], [true, 'On']], 'Loads map pictures from OpenStreetMap'),
-      opt('netOnMap', 'Other packets on the Scope map', [[true, 'Show'], [false, 'Hide']], "Packets your Hoptics Network server or broker reports"),
+      opt('netOnMap', 'Other packets on the Scope map', [['all', 'Whole server'], ['near', 'My regions'], [false, 'Hide']], 'From your Hoptics Network source'),
       opt('mtOnMap', 'Meshtastic nodes on the Scope map', [[true, 'Show'], [false, 'Hide']])),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
       opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),

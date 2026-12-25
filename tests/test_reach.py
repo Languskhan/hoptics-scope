@@ -25,9 +25,9 @@ for bad in (None, [], "x", {"traces": "x"}, {"traces": {"a": 1}}): assert r.pars
 pl = r.parse_places({"resolved": {"aaaa": {"confidence": "unique_prefix", "candidates": [{"name": "A", "lat": 1e999, "lon": "x", "pubkey": 5}]}, "zz": {}, "BBBB": [], "CC": {"candidates": [{"name": str(i), "lat": 1, "lon": 2} for i in range(500)]}}})
 assert pl["AAAA"] == {"sure": True, "n": 1, "c": [["A", None, None, "5"]]} and set(pl) == {"AAAA", "CC"} and len(pl["CC"]["c"]) == r.MAX_PLACES and not pl["CC"]["sure"], pl
 for bad in (None, {"links": 5}, []):
-    try: r.parse_links(bad); raise SystemExit("accepted")
+    try: r.parse_links(bad, 3); raise SystemExit("accepted")
     except r.ReachError: pass
-assert r.parse_links({"links": [{"we_hear": -5, "they_hear": True, "name": 7}, "x"]})["links"] == [{"name": "7", "key": "", "we": 0, "they": 0, "lat": None, "lon": None}]
+assert r.parse_links({"links": [{"we_hear": -5, "they_hear": True, "name": 7}, "x"]}, 3)["links"] == [{"name": "7", "key": "", "we": 0, "they": 0, "lat": None, "lon": None}]
 assert r.spot({"lat": 0, "lon": 0}) == (None, None) and r.spot({"lat": 91, "lon": 5}) == (None, None) and r.spot({"lat": 38.123456, "lon": -121}) == (38.12346, -121.0)
 
 # ---- the worker
@@ -99,12 +99,23 @@ w.shutdown(); w.join(2); assert not w.is_alive()
 # ---- the live map's routes
 col = n.Collector(); full = lambda path, o="A1B2C3D4E5F6", rt=1: col.add({"hash": "H", "type": 5, "route": rt, "hops": len(path), "hsz": 2, "path": path, "len": 20, "obs": o, "name": "", "snr": 1.0, "rssi": -90, "region": ""})
 cfg = n.net_config({}); full(["AAAA", "BBBB"]); full(["AAAA", "CCCC", "DDDD"], "C0FFEE123456"); full(["AAAA", "BBBB", "AAAA"])
-s = col.snapshot(cfg)["recent"][0]; assert s["tree"] == [["AAAA", -1], ["BBBB", 0], ["CCCC", 0], ["DDDD", 2]] and not [k for k in s if k[0] == "_"], s
-full([f"{i:04X}" for i in range(64)], "C0FFEE000001"); assert len(col.snapshot(cfg)["recent"][0]["tree"]) == n.MAX_TREE
-col.recent["H"]["_at"] -= 100; assert "tree" not in col.snapshot(cfg)["recent"][0] and col.live_hops() == [] and len(col.snapshot(cfg)["recent"][0]["path"]) <= 8
-col2 = n.Collector(); col = col2; full(["AAAA"], rt=2); assert "tree" not in col.snapshot(cfg)["recent"][0], "a direct route isn't drawn"
+s = col.snapshot(cfg)["live"][0]; assert s["tree"] == [["AAAA", -1], ["BBBB", 0], ["CCCC", 0], ["DDDD", 2]] and s["near"], s
+full([f"{i:04X}" for i in range(64)], "C0FFEE000001"); assert len(col.snapshot(cfg)["live"][0]["tree"]) == n.MAX_TREE
+col.spread["H"]["at"] -= 100; assert col.snapshot(cfg)["live"] == [] and col.live_hops() == [] and len(col.snapshot(cfg)["recent"][0]["path"]) <= 8
+col2 = n.Collector(); col = col2; full(["AAAA"], rt=2); assert col.snapshot(cfg)["live"] == [], "a direct route isn't drawn"
+# another region's packets reach the live map, marked, but none of the counts
+cz = n.Collector(); it = {"type": 5, "route": 1, "hops": 1, "hsz": 2, "len": 20, "obs": "A1B2C3D4E5F6", "name": "", "snr": 1.0, "rssi": -90}
+for h, reg in (("FAR", "SFO"), ("HOME", "SMF"), ("FAR2", "SFO")): cz.add({**it, "hash": h, "path": ["AAAA"], "region": reg}, {"SMF"})
+z = cz.snapshot(cfg); assert [(x["hash"], x["near"]) for x in z["live"]] == [("HOME", True), ("FAR2", False), ("FAR", False)] and z["reports"] == 1 and z["filtered"] == 2 and len(z["recent"]) == 1, z["live"]
+for i in range(300): cz.add({**it, "hash": f"H{i}", "path": ["AAAA"], "region": "SFO"}, {"SMF"})
+assert len(cz.spread) == n.MAX_SPREAD and len(cz.snapshot(cfg)["live"]) == n.LIVE_TREES
+# a server too slow to add up 3 days is asked for 1
+def slow(u):
+    if "days=3" in u: raise TimeoutError()
+    return Fake().fetch(u)
+w, _ = make(slow); assert ask(w, kind="links", key=ME)["days"] == 1; w.shutdown()
 f = Fake(); w = r.Reach(n.net_config({"net_source": "corescope", "net_url": "wss://x.example/ws"}), "t", col, fetch=f.fetch); full(["5E29"]); full(["5E"])
-col.recent.clear(); full(["5E29", "FFFF"]); w._live(); assert w.snapshot(["5E29", "FFFF"])["places"].keys() == {"5E29"} and len(f.calls) == 1; w._live(); assert len(f.calls) == 1, "looked up once, and not too often"
+col.spread.clear(); full(["5E29", "FFFF"]); w._live(); assert w.snapshot(["5E29", "FFFF"])["places"].keys() == {"5E29"} and len(f.calls) == 1; w._live(); assert len(f.calls) == 1, "looked up once, and not too often"
 print("reach service tests passed")
 
 # ---- the whole service: a request saved in the settings file, the answer in runtime.json, a clean stop

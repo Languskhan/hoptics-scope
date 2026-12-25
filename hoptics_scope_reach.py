@@ -2,7 +2,7 @@
 
 Asks the CoreScope server set on the Network page (there is no default) and hands the page trimmed, checked answers:
   packet  every observer's report of one packet, with the route it took to each of them
-  links   which repeaters hear a node and which it hears, over the last 7 days
+  links   which repeaters hear a node and which it hears, over the last 3 days
   find    nodes by name or key
   test    waits for a node's next advert, then follows it (for setting up a new node)
 
@@ -28,7 +28,7 @@ MAX_HOPS = 160             # different repeaters looked up per packet
 MAX_PLACES = 4             # candidates kept for a short code more than one repeater shares
 KEEP = 4                   # answers kept in runtime.json...
 KEEP_S = 180               # ...for three minutes (the page keeps its own copy)
-LINKS_DAYS = 7
+LINKS_DAYS = (3, 1)        # a busy server can take most of a minute to add up a week; if 3 days is slow too, 1 will do
 TEST_WAIT = 120            # seconds a test waits for the node's advert...
 TEST_AFTER = 45            # ...and keeps collecting after the first report
 TEST_EVERY = 5
@@ -126,7 +126,7 @@ def parse_node(n):
             "last": net.text(n.get("last_seen"), 30)}
 
 
-def parse_links(raw):
+def parse_links(raw, days):
     if not isinstance(raw, dict) or not isinstance(raw.get("links"), list):
         raise ReachError("The server's reply wasn't understood.")
     links = []
@@ -138,7 +138,7 @@ def parse_links(raw):
     direct = [{"name": net.text(d.get("name"), 32), "n": count(d.get("count")), "snr": net._num(d.get("avg_snr"), -40, 40)}
               for d in rows(raw.get("direct_observers"), 30)]
     win = raw.get("window") if isinstance(raw.get("window"), dict) else {}
-    return {"days": LINKS_DAYS, "links": links[:80], "more": max(0, len(links) - 80), "direct": direct,
+    return {"days": days, "links": links[:80], "more": max(0, len(links) - 80), "direct": direct,
             "known": bool(raw.get("reliable_tokens")), "partial": win.get("truncated") is True}
 
 
@@ -311,10 +311,16 @@ class Reach(threading.Thread):
                 raise ReachError("This server hasn't seen that packet.")
             self._put(a, packet=p)
         elif a["kind"] == "links":
-            r = self._get(f"/api/nodes/{a['key']}/reach", days=LINKS_DAYS)
+            for days in LINKS_DAYS:
+                try:
+                    r = self._get(f"/api/nodes/{a['key']}/reach", days=days)
+                    break
+                except ReachError:
+                    if days == LINKS_DAYS[-1]:
+                        raise
             if r is None:
                 raise ReachError("This server doesn't know that node yet.")
-            self._put(a, **parse_links(r))
+            self._put(a, **parse_links(r, days))
         elif a["kind"] == "find":
             self._put(a, nodes=self.find(a["q"]))
         else:

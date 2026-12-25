@@ -57,7 +57,7 @@ Open **Reach** in the menu. It has four tabs.
 | --- | --- | --- |
 | **Follow a packet** | Tap a packet in the list, or paste a 16-character packet hash. You can also press **See where it went** on any packet in Live Traffic or any message you sent in Chat. | A replay on the map, with how many repeaters carried it, how many observers heard it, how far it got and how many hops. **Who heard it** shows the exact route to each observer. |
 | **Test a node** | **This repeater:** press **Send one advert and listen**. **Another node:** type its name exactly as you set it (or the start of its key), press **Start listening**, then send a flood advert from it. | A plain answer (Working well, Getting out, Getting out barely, Nobody heard it), who heard it directly, what to try next, and how it compares with your last test of the same node. |
-| **Who hears you** | Opens on your repeater. Type a name and press **Check** for any other node. Needs a server. | The last 7 days of links in both directions, and a compass of how far the signal gets out each way. |
+| **Who hears you** | Opens on your repeater. Type a name and press **Check** for any other node. Needs a server. | The last 3 days of links in both directions (1 day when the server is slow), and a compass of how far the signal gets out each way. |
 | **TX log** | Tap a row to follow that packet. **Download CSV** saves the list. | Every flood packet your repeater sent on, who it heard pick each one up, and how far away they are. No server needed. |
 
 **Trying a new antenna or spot?** Test the node, make the change, then test it again. The second answer says how much better or worse it did. Results are remembered in the browser you test from.
@@ -69,7 +69,7 @@ Open **Reach** in the menu. It has four tabs.
 - Distances need a location set on both nodes.
 - A packet sent along a set route (direct) doesn't list who carried it, so only its observers are shown.
 
-**On the Scope map:** violet chirps are packets other observers reported (from Hoptics Network), and mint ones show a repeater picking up yours. Turn the violet ones off under **Settings > Other packets on the Scope map**.
+**On the Scope map:** violet chirps are packets other observers reported (from Hoptics Network), and mint ones show a repeater picking up yours. A trail stays for a few seconds after each one. **Settings > Other packets on the Scope map** picks between the whole server, only the regions you follow, or none.
 
 ## Hoptics MT radios
 

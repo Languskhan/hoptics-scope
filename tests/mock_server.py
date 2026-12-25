@@ -56,8 +56,8 @@ for k in range(12):   # packets still spreading, for the live map
     rs = [x for x in FAKE.routes(f"live{k}") if random.random() < .5]
     for x in rs: _col.add({"hash": "%016X" % (0xFEED0000 + k), "type": 5, "route": 1, "hops": 1, "hsz": 2, "path": json.loads(x["path_json"]), "len": 40, "obs": "A1B2C3D4E5F6", "name": "BLUFFS HOPTICS RC32", "snr": 3.0, "rssi": -90}, frozenset(NETCFG['net_regions']))
 def reach_runtime(rt):
-    for x in _col.recent.values():
-        if x["hash"].startswith("00000000FEED"): x["_at"] = int(time.time())
+    for x in _col.spread.values():
+        if x["hash"].startswith("00000000FEED"): x["at"] = int(time.time())
     if not OFF: rt["network"] = _col.snapshot(NETCFG)
     else: rt["network"] = {"settings": {"net_source": "off"}, "state": "off"}
     rt["reach"] = REACH.snapshot(_col.live_hops()); return rt

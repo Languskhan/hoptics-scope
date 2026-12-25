@@ -40,6 +40,7 @@ MAX_MSGS = 400             # text messages (DM and channel) tracked for "Verifie
 MSG_WINDOW = 900           # ...for 15 minutes after an observer first reports them
 MAX_MSG_OBS = 64           # distinct observers counted per message
 LIVE_TREES = 24            # newest packets whose routes are sent to the live map...
+MAX_SPREAD = 80            # packets followed at once
 LIVE_S = 40                # ...while observers are still reporting them
 MAX_TREE = 64              # repeaters per packet on the live map
 MSG_TYPES = (2, 5)         # PAYLOAD_TYPE_TXT_MSG (DM) and PAYLOAD_TYPE_GRP_TXT (channel)
@@ -202,6 +203,7 @@ class Collector:
         self.obs = {}
         self.recent = collections.OrderedDict()
         self.seen = collections.OrderedDict()
+        self.spread = collections.OrderedDict() # packets still spreading, for the live map
         self.msgs = collections.OrderedDict()   # text packet hash -> {"t", "o": observer ids}, for chat's Verified mark
         self.minutes = collections.deque(maxlen=60)
         self.types = collections.Counter()
@@ -232,6 +234,8 @@ class Collector:
         with self.lock:
             reg = d["region"] = self.region_of(d)
             self.region_reports[reg] += 1
+            near = not keep or reg in keep
+            self._spread(d, now, near)               # the live map can show every region; the rest of the page keeps to yours
             if keep and reg not in keep:
                 self.filtered += 1
                 return
@@ -263,18 +267,9 @@ class Collector:
                     self.seen.popitem(last=False)
             r = self.recent.get(k)
             if r is None:
-                r = self.recent[k] = {"hash": k, "t": now, "type": d["type"], "route": d["route"], "hops": d["hops"], "hsz": d["hsz"], "path": d["path"][:8], "len": d["len"], "heard": [], "_tree": {}, "_at": now}
+                r = self.recent[k] = {"hash": k, "t": now, "type": d["type"], "route": d["route"], "hops": d["hops"], "hsz": d["hsz"], "path": d["path"][:8], "len": d["len"], "heard": []}
                 while len(self.recent) > MAX_RECENT:
                     self.recent.popitem(last=False)
-            if d["route"] in (0, 1) and d["type"] != 9:   # only a flood's path lists the repeaters that carried it
-                up, tree = -1, r["_tree"]                 # code -> [place in the list, who it got the packet from]
-                for hop in d["path"]:
-                    if hop not in tree:
-                        if len(tree) >= MAX_TREE:
-                            break
-                        tree[hop] = [len(tree), up]
-                        r["_at"] = now
-                    up = tree[hop][0]
             if len(r["heard"]) < 12 and all(h["id"] != d["obs"] for h in r["heard"]):
                 r["heard"].append({"id": d["obs"], "snr": d["snr"], "hops": d["hops"]})
             if d["type"] in MSG_TYPES:
@@ -297,13 +292,31 @@ class Collector:
                         "reports": self.region_reports.get(code, 0)})
         return out[:120]
 
+    def _spread(self, d, now, near):
+        """Remember which repeaters carried a packet, in the order reported (call with the lock held)."""
+        if d["route"] not in (0, 1) or d["type"] == 9 or not d["path"]:
+            return                                # only a flood's path lists the repeaters that carried it
+        r = self.spread.setdefault(d["hash"], {"hash": d["hash"], "at": now, "near": False, "tree": {}})
+        r["near"] = r["near"] or near
+        up, tree = -1, r["tree"]                  # code -> [place in the list, place of the one before it, or -1]
+        for hop in d["path"]:
+            if hop not in tree:
+                if len(tree) >= MAX_TREE:
+                    break
+                tree[hop] = [len(tree), up]
+                r["at"] = now
+            up = tree[hop][0]
+        while len(self.spread) > MAX_SPREAD:
+            self.spread.popitem(last=False)
+
     def _live(self, now):
-        """The newest packets still spreading, for the live map (call with the lock held)."""
-        return [r for r in reversed(self.recent.values()) if r["_tree"] and r["_at"] >= now - LIVE_S][:LIVE_TREES]
+        """The newest packets still spreading, your regions' first, for the live map (call with the lock held)."""
+        live = [r for r in reversed(self.spread.values()) if r["at"] >= now - LIVE_S]
+        return sorted(live, key=lambda r: not r["near"])[:LIVE_TREES]
 
     def live_hops(self):
         with self.lock:
-            return list(dict.fromkeys(h for r in self._live(int(time.time())) for h in r["_tree"]))
+            return list(dict.fromkeys(h for r in self._live(int(time.time())) for h in r["tree"]))
 
     def skip(self):
         with self.lock:
@@ -317,7 +330,6 @@ class Collector:
         now = int(time.time())
         with self.lock:
             obs = sorted(self.obs.values(), key=lambda o: -o["last"])
-            live = {r["hash"] for r in self._live(now)}
             where = lambda o: {k: self.directory.get(o["id"], {}).get(k) for k in ("lat", "lon")}
             return {
                 "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since,
@@ -328,10 +340,9 @@ class Collector:
                 "observers": [{"id": o["id"], "region": o["region"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
                                "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine, **where(o),
                                "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
-                "recent": list(reversed([{**{k: v for k, v in r.items() if k[0] != "_"}, "heard": list(r["heard"]),
-                                          # each repeater that carried it: [code, position of the one before it, or -1]
-                                          **({"tree": [[h, up] for h, (_, up) in r["_tree"].items()]} if r["hash"] in live else {})}
-                                         for r in self.recent.values()])),
+                "recent": list(reversed([dict(r, heard=list(r["heard"])) for r in self.recent.values()])),
+                # for the live map; tree = each repeater that carried it: [code, position of the one before it, or -1]
+                "live": [{"hash": r["hash"], "near": r["near"], "tree": [[h, up] for h, (_, up) in r["tree"].items()]} for r in self._live(now)],
                 # text packets only: hash -> [observers that heard it, not counting your own boards; first heard]
                 "msgs": {k: [len(e["o"] - self.mine), e["t"]] for k, e in self.msgs.items() if e["t"] >= now - MSG_WINDOW},
             }

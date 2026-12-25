@@ -83,7 +83,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     S.packets = [...feed.state.packets.filter((p) => !has.has(`${p.packet_hash}|${p.timestamp}`)), ...S.packets].slice(0, 2500);
     const near = home();
     S.log = sentLog(S.packets, self.key).map((e) => {
-      const to = e.next.map((n) => { const r = follow({ reports: [{ o: '', n: '', s: null, p: [n.code] }], look: look(null), at: near }).hops[0]; return { ...n, name: r?.name || n.code, guess: r?.guess !== false, km: r ? kmBetween(near, r) : null }; });
+      const to = e.next.map((n) => { const r = follow({ reports: [{ o: '', n: '', s: null, p: [n.code] }], look: look(null), at: near }).hops[0]; return { ...n, name: r?.name.trim() || n.code, guess: r?.guess !== false, km: r ? kmBetween(near, r) : null }; });
       const kms = to.filter((x) => x.km != null).map((x) => x.km);
       return { ...e, to, km: kms.length ? Math.max(...kms) : null };
     });
@@ -127,7 +127,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     }
     map = replayMap({ f, ref: at, onPick: pick, onStep: (t, last, on) => {
       const ob = f.observers.filter((o) => t >= o.path.length + 1), k = Math.max(0, ...ob.map((o) => o.km || 0), ...f.hops.filter((n) => t >= n.d && !n.guess).map((n) => kmBetween(placed(f.origin) ? f.origin : at, n) || 0));
-      [f.hops.filter((n) => t >= n.d).length, ob.length, Math.round(k * u), Math.min(f.depth, Math.floor(t))].forEach((v, i) => { nums[i][0].textContent = num(v); });
+      [f.hops.filter((n) => t >= n.d).length, ob.length, Math.round(k * u), Math.max(0, Math.min(f.depth, Math.floor(t)))].forEach((v, i) => { nums[i][0].textContent = i === 2 && !k ? '–' : num(v); });
       range.value = (t / last) * 1000; clear(play).append(icon(on ? 'pause' : 'play', 16), on ? 'Pause' : t >= last ? 'Replay' : 'Play');
     } });
     const m = map; requestAnimationFrame(() => { if (m.isConnected) { if (auto) m.play(true); else m.seek(1); } });
@@ -150,7 +150,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
         const f = build(hash, pk), kind = pk ? pk.type : own(hash)[0]?.type;
         const when = pk?.t ? Date.parse(pk.t) / 1000 : own(hash).at(-1)?.timestamp;
         clear(view).append(title(`${kind == null || kind < 0 ? 'Packet' : typeName(kind)}${when ? ` · ${clock(when)}` : ''}`),
-          f.mine && f.observers.length ? h('p', { class: 'lead', text: pk ? `${f.via} of ${plural(f.observers.length, 'observer')} got it by a route through your repeater${f.regions.length > 1 ? `, across ${f.regions.length} regions` : ''}.` : `Your repeater heard ${plural(f.hops.filter((n) => n.up?.me).length, 'repeater')} pick it up from you.` }) : pk ? h('p', { class: 'lead', text: "No report shows this one going through your repeater." }) : '',
+          f.mine && f.observers.length ? h('p', { class: 'lead', text: pk ? `${f.via} of ${plural(f.observers.length, 'observer')} got it by a route through your repeater${f.regions.length > 1 ? `, across ${f.regions.length} regions` : ''}.` : `Your repeater heard ${plural(f.hops.filter((n) => n.up?.me).length, 'repeater')} pick it up from you.` }) : pk ? h('p', { class: 'lead', text: S.log.some((e) => e.hash.toLowerCase() === hash) ? 'Your repeater sent this on, but every report took another route.' : 'No report shows this one going through your repeater.' }) : '',
           note || '', pk && !pk.flood ? h('p', { class: 'fine', text: "This packet was sent along a set route, so it doesn't list who carried it. Only the observers are shown." }) : '', stage(f));
       };
       const c = S.done.get(hash);
@@ -180,9 +180,10 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       const now = Date.now() / 1000, best = S.log.find((e) => e.to.length && now - e.t > 20) || S.log[0], h0 = S.hash || best?.hash.toLowerCase();
       if (h0) show(h0); else clear(view).append(h('div', { class: 'empty big', text: 'Nothing to follow yet. As soon as your repeater passes a packet on, you can follow it here.' }));
     }).catch((e) => { if (token === my) clear(view).append(errBox(e.message, paint)); });
+    const first = setInterval(() => { const on = list.querySelector('.on'); if (on) { clearInterval(first); list.scrollTop = on.offsetTop - list.offsetTop - 80; } }, 200);
     if (!server()) box.append(serverCard('Without a server, Reach shows what your own repeater hears: who picked up its packets directly. A server adds the full trip, as reported by observers across your region.'));
     let t = 0; const un = feed.on('packet', () => { clearTimeout(t); t = setTimeout(() => { if (token === my) loadPackets().then(paintList).catch(() => {}); }, 3000); });
-    return () => { un(); clearTimeout(t); };
+    return () => { un(); clearTimeout(t); clearInterval(first); };
   }
 
   // ---------- test a node ----------
@@ -286,14 +287,14 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   }
   function linksTab(box) {
     const my = token, live = () => alive() && token === my, view = h('div', { class: 'view' });
-    if (!server()) { box.append(serverCard('This page needs a server: it counts what observers across your region reported over the last 7 days.')); return null; }
+    if (!server()) { box.append(serverCard('This page needs a server: it counts what observers across your region reported over the last few days.')); return null; }
     const q = h('input', { class: 'search', maxlength: 40, placeholder: 'Check another node by name', 'aria-label': 'Node name' });
     const load = async (node, force) => {
       clear(view).append(h('div', { class: 'skel' }));
       try {
         const n = node || await whoAmI(live); if (!n) return;
         let c = S.links.get(n.key);
-        if (!c || force || Date.now() - c.at > 600000) { const r = await ask('links', { key: n.key }, { live }); if (!r) return; c = { r, at: Date.now() }; S.links.set(n.key, c); }
+        if (!c || force || Date.now() - c.at > 600000) { const r = await ask('links', { key: n.key }, { live, secs: 60 }); if (!r) return; c = { r, at: Date.now() }; S.links.set(n.key, c); }
         if (live()) draw(n, c.r, !node);
       } catch (e) { if (live()) clear(view).append(errBox(e.message, () => load(node, true))); }
     };
@@ -313,7 +314,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       clear(view).append(
         r.known ? '' : h('div', { class: 'verdict t-warn' }, h('b', { text: "This node's path code isn't unique here" }), h('p', { text: 'Its links can\'t be told apart from another node\'s, so none are counted.' })),
         minis([['Links', num(L.length + r.more)], ['Both ways', num(L.filter((l) => l.we && l.they).length)], ['Farthest that heard', far ? dist(far.km) : '—'], ['Observers in range', num(r.direct.length)]]),
-        h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: `Last ${r.days} days` }), h('span', { class: 'muted', text: r.partial ? 'Busy node: a partial count' : hostOf(server()) })),
+        h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: r.days === 1 ? 'Last 24 hours' : `Last ${r.days} days` }), h('span', { class: 'muted', text: r.partial ? 'Busy node: a partial count' : hostOf(server()) })),
           h('div', { class: 'rc-lk head' }, h('div', { class: 'l', text: `They heard ${who}` }), h('div', { class: 'n', text: 'Repeater' }), h('div', { class: 'r', text: mine ? 'You heard them' : 'It heard them' })),
           h('div', { class: 'rc-links scroll' }, L.length ? L.map(lk) : h('div', { class: 'empty', text: 'No links reported yet.' })),
           h('p', { class: 'fine', text: "Orange: one side is heard at least five times more than the other. That's a place to look, not proof of a fault, because traffic doesn't flow evenly." })),
@@ -346,10 +347,10 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     const draw = () => {
       if (token !== my) return;
       const L = S.log, got = L.filter((e) => e.to.length), far = [...got].filter((e) => e.km != null).sort((a, b) => b.km - a.km)[0], tally = new Map();
-      got.forEach((e) => e.to.forEach((x) => { const t = tally.get(x.code) || { ...x, c: 0 }; t.c += 1; tally.set(x.code, t); }));
+      got.forEach((e) => e.to.forEach((x) => { const t = tally.get(x.name) || { ...x, c: 0 }; t.c += 1; t.guess = t.guess && x.guess; tally.set(x.name, t); }));
       const who = [...tally.values()].sort((a, b) => b.c - a.c).slice(0, 8), top = who[0]?.c || 1;
       const list = view.querySelector('.scroll'), y = list?.scrollTop || 0;
-      clear(view).append(minis([['Flood packets sent', num(L.length)], ['Picked up', L.length ? `${Math.round((got.length / L.length) * 100)}%` : '—'], ['Repeaters each time', got.length ? num(got.reduce((a, e) => a + e.to.length, 0) / got.length, 1) : '—'], ['Farthest pickup', far ? dist(far.km) : '—']]),
+      clear(view).append(minis([['Flood packets sent', num(L.length)], ['Echo heard', L.length ? `${Math.round((got.length / L.length) * 100)}%` : '—'], ['Repeaters each time', got.length ? num(got.reduce((a, e) => a + e.to.length, 0) / got.length, 1) : '—'], ['Farthest pickup', far ? dist(far.km) : '—']]),
         h('div', { class: 'rc-two' }, h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: L.length ? `Since ${clock(L.at(-1).t, false)}` : 'Sent packets' }), h('button', { class: 'btn ghost sm', type: 'button', disabled: !L.length, onclick: csv, text: 'Download CSV' })),
           h('div', { class: 'ptable scroll rc-log' }, L.length ? L.slice(0, 300).map((e) => h('button', { class: 'prow rc-tx', type: 'button', onclick: () => { S.hash = e.hash.toLowerCase(); S.tab = 'follow'; paint(); } },
             h('span', { class: 'mono dim', text: clock(e.t) }), h('span', null, h('span', { class: `tag k-${PAYLOAD_KEY[e.type] || 'raw'}`, text: typeName(e.type) })), h('span', { text: e.to.length ? e.to.map((x) => x.name + (x.guess ? '?' : '')).join(', ') : 'No echo heard' }), h('span', { class: 'mono', text: e.km == null ? '' : dist(e.km) }))) : h('div', { class: 'empty', text: 'Nothing sent yet.' }))),

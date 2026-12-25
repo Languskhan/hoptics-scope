@@ -19,7 +19,8 @@ export function replayMap({ f, ref, onStep, onPick }) {
   const last = Math.max(1, f.depth, ...f.observers.map((o) => (o.via || o.path).length + 1));
   let W = 0, H = 0, z = 9, cx = 0, cy = 0, time = 0, play = false, prev = 0, raf = 0, sel = null, ready = false;
   const css = getComputedStyle(document.documentElement), col = (v, d) => css.getPropertyValue(v).trim() || d;
-  const C1 = col('--c1', '#5fe1ff'), C2 = col('--c2', '#3cf5c4'), HOT = col('--warn', '#ffb84d');
+  // chirps take your accent colour; observers and the picked route always stand apart from it
+  const acc = prefs.get('accent'), C1 = col('--c1', '#5fe1ff'), C2 = acc === 'mint' ? '#8fd0ff' : '#3cf5c4', HOT = acc === 'amber' ? '#c3b5ff' : '#ffb84d';
   const P = (p) => [wx(p.lon, z) - cx + W / 2, wy(p.lat, z) - cy + H / 2];
   const spots = [...f.hops, ...f.observers, ...(placed(ref) ? [ref] : [])].filter(placed);
   // the point a line to this repeater starts or ends at: its own place, or the nearest known place before it
@@ -28,7 +29,7 @@ export function replayMap({ f, ref, onStep, onPick }) {
   function fit() {
     if (!spots.length) return;
     const la = spots.map((p) => p.lat), lo = spots.map((p) => p.lon), a = [Math.min(...la), Math.max(...la)], b = [Math.min(...lo), Math.max(...lo)];
-    const left = W > 720 ? 190 : 0;
+    const left = innerWidth > 760 ? Math.min(190, W * 0.28) : 0;      // keep clear of the numbers
     for (z = 14; z > 2; z -= 0.25) if (wx(b[1], z) - wx(b[0], z) < W - left - 90 && wy(a[0], z) - wy(a[1], z) < H - 90) break;
     cx = (wx(b[0], z) + wx(b[1], z)) / 2 - left / 2; cy = (wy(a[0], z) + wy(a[1], z)) / 2;
   }
