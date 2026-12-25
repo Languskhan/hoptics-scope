@@ -77,7 +77,9 @@ class H(SimpleHTTPRequestHandler):
         if p == '/api/filtered_packets': return self.j({"success": True, "data": [x for x in BULK if x["type"] == int(Q['type']) and x["timestamp"] >= float(Q['start_timestamp'])]})
         if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "active": i % 3 > 0, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})
         if p == '/api/neighbor_link_history':
-            i = (CODES + ["FFEE"]).index(Q['peer_hash']); return self.j({"success": True, "data": {"buckets": [{"timestamp": int(now // 3600 - k) * 3600, "n": 4, "snr": (3 if k < 72 else 0) + i % 4 + math.sin(k)} for k in range(int(hrs)) if not (i == 2 and k < 72) and not (i == 5 and k >= 72)]}})
+            i = (CODES + ["FFEE"]).index(Q['peer_hash']); ch = now - 3 * 86400 - 900   # the logged antenna change
+            hours_ = [(int(now // 3600 - k) * 3600, k) for k in range(int(hrs))]
+            return self.j({"success": True, "data": {"buckets": [{"timestamp": t, "n": 4, "snr": (3 if t > ch else 0) + i % 4 + math.sin(k)} for t, k in hours_ if not (i == 2 and t > ch) and not (i == 5 and t <= ch)]}})
         if p in API: return self.j(API[p])
         if p == '/api/plugins/runtime' and DATA:
             try: rt = json.load(open(os.path.join(DATA, 'runtime.json')))
