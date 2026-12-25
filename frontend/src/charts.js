@@ -32,7 +32,7 @@ export function spark(values, { color = 'var(--c1)', w = 120, h: hh = 34 } = {})
 export function timeChart(series, { height = 220, unit = '', band = null, fmt = (v) => num(v, 1), stack = false } = {}) {
   if (stack) {
     const acc = new Map();
-    series = series.map((s) => ({ ...s, points: s.points.map(([t, v]) => { const b = acc.get(t) || 0, top = b + (isFinite(v) && v > 0 ? v : 0); acc.set(t, top); return [t, top, b, v]; }) }));
+    series = series.map((s) => ({ ...s, points: s.points.map(([t, v]) => { if (v == null) return [t, null, null, null]; const b = acc.get(t) || 0, top = b + (isFinite(v) && v > 0 ? v : 0); acc.set(t, top); return [t, top, b, v]; }) }));
   }
   const W = 800, H = height, L = 46, R = 12, T = 14, B = 26;
   const all = series.flatMap((s) => s.points.map((p) => p[1]));

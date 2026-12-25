@@ -41,6 +41,7 @@ const metrics = (hours) => cached(`m${hours}`, async () => {
   const [c, m] = await Promise.all([minutes.last(hours), api(`/api/metrics_graph_data?hours=${hours}&metrics=avg_snr,avg_rssi`).catch((e) => { if (e instanceof AuthError) throw e; return null; })]);
   return { heard: c.n, sent: c.tx, series: [{ type: 'rx_count', data: c.rx }, { type: 'tx_count', data: c.sent }, { type: 'drop_count', data: c.rest }, ...(m?.series || []).map((s) => ({ ...s, data: s.data.map(([t, v]) => [t, v || null]) }))] };
 });
+const perMin = (v) => num(v, v && v < 10 ? 1 : 0);
 const airOf = (p) => p.airtime_ms ?? (p.length ? airtimeMs(p.length, state.stats?.config?.radio) : null);   // stored packets come without it
 const noiseHist = (hours) => cached(`n${hours}`, () => api(`/api/noise_floor_history?hours=${hours}`));
 const noiseStats = (hours) => cached(`ns${hours}`, () => api(`/api/noise_floor_stats?hours=${hours}`));
@@ -194,9 +195,9 @@ const W = {
     const st = styled('traffic', [['area', 'Stacked'], ['lines', 'Lines'], ['heat', 'Week heatmap']], (s) => s === 'heat'
       ? loader(async () => heatmap(series(await metrics(168), 'rx_count'), { label: 'Received per minute', fmt: (v) => num(v, 1) }))
       : ranged(async (hrs) => { const m = await metrics(hrs); return s === 'area'
-        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.c3, points: series(m, 'drop_count') }], { fmt: (v) => num(v), stack: true }),
+        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.c3, points: series(m, 'drop_count') }], { fmt: perMin, stack: true }),
           h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Not passed on (stacked on top: together they are everything heard)'))))
-        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'));
+        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: perMin }); }, undefined, 6, 'traffic'));
     el.append(styledCard('Traffic', 'Packets per minute', st)); } },
   noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time, as a line or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => {
     const pts = (d) => (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]);
