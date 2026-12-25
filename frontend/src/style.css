@@ -600,3 +600,11 @@ button.chip { cursor: pointer; } button.chip:hover { border-color: var(--c1); co
 
 /* Help */
 .faq { border-bottom: 1px solid var(--line); } .faq summary { padding: 12px 4px; cursor: pointer; font-weight: 500; } .faq summary::marker { color: var(--c1); } .faq p { margin: 0 0 9px; padding: 0 4px 0 20px; color: var(--ink2); max-width: 76ch; line-height: 1.5; } .faq p.mono { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* the traffic list between phone and full width: keep the outcome in view */
+@media (min-width: 761px) and (max-width: 1320px) { .v-live .prow { grid-template-columns: 84px 104px minmax(0, 1fr) 128px 76px 66px 132px; } .v-live .prow > span:nth-child(3) { display: none; } }
+
+/* a very long name wraps instead of pushing the page sideways */
+.hero-name, .card h3, .card p, .chip, .v-network small, .v-network b, .v-network span, .v-system b, .v-system small, .v-alerts .muted { overflow-wrap: anywhere; }
+.hero-l, .v-network .row > *, .v-alerts .row > *, .v-system .card div > * { min-width: 0; } .pill, .chip { max-width: 100%; } .pill > *, .chip > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.empty .fine { max-width: none; justify-content: center; text-align: center; }

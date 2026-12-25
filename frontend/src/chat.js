@@ -78,8 +78,8 @@ export const chat = (() => {
   const set = (st, err = '') => { s.status = st; s.error = err; bus.emit('change'); };
 
   async function loadCompanions() {
-    try { const list = await api('/api/companion/'); s.companions = Array.isArray(list) ? list : []; }
-    catch { s.companions = []; }
+    try { const list = await api('/api/companion/'); s.companions = Array.isArray(list) ? list : []; s.listErr = ''; }
+    catch (e) { s.companions = []; s.listErr = e.message; }
     bus.emit('change');
   }
 
@@ -754,7 +754,7 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
     return h('div', { class: 'gate glass' }, h('div', { class: 'gate-ic' }, icon('link', 30)),
       h('h2', { text: s.status === 'evicted' ? 'Link taken by another app' : 'Connect your companion' }), h('p', { text: msg }),
       s.companions.length ? h('div', { class: 'row gap center' }, sel, h('button', { class: 'btn primary', type: 'button', disabled: s.status === 'connecting', onclick: () => chat.connect(sel.value), text: s.status === 'evicted' ? 'Take it back' : 'Connect' }))
-        : h('p', { class: 'muted', text: 'No companion found on this repeater. Add one in the openHop dashboard under Configuration → Companions.' }),
+        : h('p', { class: 'muted', text: s.listErr ? `Couldn't read your companions. ${s.listErr}` : 'No companion found on this repeater. Add one in the openHop dashboard under Configuration → Companions.' }),
       h('p', { class: 'fine' }, icon('shield', 14), ' Scope can only chat, read contacts and channels, advert and trace. It cannot export keys, reboot, or change radio settings.'));
   }
   const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];

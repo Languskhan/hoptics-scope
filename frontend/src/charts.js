@@ -30,6 +30,8 @@ export function spark(values, { color = 'var(--c1)', w = 120, h: hh = 34 } = {})
 // Full time chart with hover crosshair. series: [{name, color, points:[[t,v]...]}]
 // stack: series add up; each area sits on the one before it and the tooltip shows a total.
 export function timeChart(series, { height = 220, unit = '', band = null, fmt = (v) => num(v, 1), stack = false } = {}) {
+  // a reading that isn't a number is a gap, and one without a usable time is left out
+  series = series.map((s) => ({ ...s, points: s.points.filter(([t]) => typeof t === 'number' && t > 0 && t < 8e12).map(([t, v]) => [t, typeof v === 'number' && isFinite(v) ? v : null]) }));
   if (stack) {
     const acc = new Map();
     series = series.map((s) => ({ ...s, points: s.points.map(([t, v]) => { if (v == null) return [t, null, null, null]; const b = acc.get(t) || 0, top = b + (isFinite(v) && v > 0 ? v : 0); acc.set(t, top); return [t, top, b, v]; }) }));

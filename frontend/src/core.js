@@ -143,6 +143,10 @@ export async function api(path, { method = 'GET', body, timeout = 12000 } = {}) 
     const j = await r.json();
     if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
     return j && typeof j === 'object' && 'data' in j && 'success' in j ? j.data : j;
+  } catch (e) {                                    // say what happened in plain words
+    if (e?.name === 'AbortError') throw new Error('openHop took too long to answer (timeout).');
+    if (e instanceof TypeError) throw new Error("Couldn't reach openHop. Check that your repeater is on and on the same network.");
+    throw e;
   } finally { clearTimeout(timer); }
 }
 
@@ -156,7 +160,9 @@ let saveChain = Promise.resolve();
 export function saveConfig(patch, { restart = true } = {}) {
   const run = async () => {
     const cur = await api(`/api/plugins/settings?id=${PLUGIN_ID}`);
-    const base = cur?.config && typeof cur.config === 'object' ? cur.config : {};
+    // never build on settings that couldn't be read: saving would wipe the rest
+    if (!cur?.config || typeof cur.config !== 'object' || Array.isArray(cur.config)) throw new Error("openHop didn't return Scope's settings, so nothing was saved. Try again.");
+    const base = cur.config;
     const config = { ...base, ...(typeof patch === 'function' ? patch(base) : patch) };
     return api('/api/plugins/settings', { method: 'POST', body: { id: PLUGIN_ID, restart, config } });
   };
@@ -288,9 +294,11 @@ export const typeName = (t) => PAYLOAD[t] ?? `Type ${t}`;
 export const routeName = (r) => ROUTE[r] ?? `Route ${r}`;
 
 // ---------- formatting ----------
+// a usable place on the map, or null: both numbers, in range, and not the 0,0 a node sends when it has no location
+export const place = (lat, lon) => { const a = lat == null || lat === '' ? NaN : Number(lat), b = lon == null || lon === '' ? NaN : Number(lon); return Math.abs(a) <= 85 && Math.abs(b) <= 180 && !(Math.abs(a) < 0.01 && Math.abs(b) < 0.01) ? [a, b] : null; };
 export const num = (n, d = 0) => (n == null || !isFinite(n) ? '—' : Number(n).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
 export function ago(sec) {
-  if (!sec) return '—';
+  if (!sec || !isFinite(sec)) return '—';
   const s = Math.max(0, Date.now() / 1000 - sec);
   if (s < 60) return `${Math.floor(s)}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -298,12 +306,12 @@ export function ago(sec) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 export function dur(sec) {
-  if (!sec && sec !== 0) return '—';
+  if (sec == null || !isFinite(sec)) return '—';
   const d = Math.floor(sec / 86400), hh = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
   return d ? `${d}d ${hh}h` : hh ? `${hh}h ${m}m` : `${m}m`;
 }
-export const clock = (sec, secs = true) => new Date(sec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined });
-export const bytes = (b) => { if (!b && b !== 0) return '—'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(i ? 1 : 0)} ${u[i]}`; };
+export const clock = (sec, secs = true) => (!isFinite(sec) || Math.abs(sec) > 8e12 ? '—' : new Date(sec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined }));
+export const bytes = (b) => { if (b == null || b === '' || !isFinite(b)) return '—'; b = Number(b); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(i ? 1 : 0)} ${u[i]}`; };
 export const short = (s, n = 8) => (typeof s === 'string' ? s.slice(0, n) : '—');
 export const hex = (u8) => Array.from(u8 || [], (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -317,7 +325,7 @@ export function geo(lat1, lon1, lat2, lon2) {
   const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) - Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos(dLon);
   return { km, deg: (Math.atan2(y, x) / rad + 360) % 360 };
 }
-export const dist = (km) => (km == null ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
+export const dist = (km) => (km == null || !isFinite(km) ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
 export const compass = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8];
 
 // Link quality from SNR, judged for the spreading factor in use (yours unless another is given).

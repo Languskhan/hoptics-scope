@@ -15,7 +15,7 @@ A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeate
 
 ## Requirements
 
-- An openHop Repeater with the Plugins page (System > Plugins).
+- An openHop Repeater, version 1.1.2 or newer, with the Plugins page (System > Plugins). **Trace a route** needs 1.1.5.
 - Your repeater's location set in openHop (for the map, distances and alerts).
 - A companion set up in openHop (for MeshCore chat and Message Detective).
 - Optional: a Meshtastic node (for the Meshtastic page and chat): on the Pi's USB, on your computer's USB with Hoptics Link running, on the same Wi-Fi with its Wi-Fi turned on, or a Hoptics MT radio on the same Wi-Fi.

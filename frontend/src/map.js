@@ -1,5 +1,5 @@
 // Hoptics Scope — Doppler map: zoom/pan map, sweep, and live LoRa-chirp packets on their real paths.
-import { h, clear, prefs, feed, service, self, linkQuality, hops as hopList, geo } from './core.js';
+import { h, clear, prefs, feed, service, self, linkQuality, hops as hopList, geo, place } from './core.js';
 import { choose } from './reachlib.js';
 import { mtSf } from './mt.js';
 
@@ -34,7 +34,7 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
   const useTiles = prefs.get('tiles') === true;
   if (useTiles) wrap.append(attrib); else wrap.classList.add('grid');
 
-  const okCoord = (n) => n.lat && n.lon && Math.abs(n.lat) <= 85 && Math.abs(n.lon) <= 180 && !(Math.abs(n.lat) < 0.01 && Math.abs(n.lon) < 0.01);
+  const okCoord = (n) => typeof n.lat === 'number' && typeof n.lon === 'number' && !!place(n.lat, n.lon);
   const located = nodes.filter(okCoord);
   // fit to nodes within 400 km so one bad advert can't zoom the map out to the whole planet
   const near = located.filter((n) => geo(me.lat, me.lon, n.lat, n.lon).km < 400);
@@ -165,9 +165,10 @@ export function dopplerMap({ me, nodes, radio, onNode }) {
       if (!motion() || document.hidden) continue;
       const pos = [], depth = [], start = now + Math.random() * 3500; let base = -1;
       r.tree.forEach(([code, up], i) => {
-        const prev = up >= 0 && up < i ? pos[up] : null, c = String(code), pl = places[c];
-        depth[i] = up >= 0 && up < i ? depth[up] + 1 : 0;
-        const list = pl ? pl.c.map(([name, lat, lon]) => ({ name, lat, lon })) : located.filter((n) => !n.mt && n.repeater && n.pk.toLowerCase().startsWith(c.toLowerCase()));
+        const from1 = Number.isInteger(up) && up >= 0 && up < i;
+        const prev = from1 ? pos[up] : null, c = String(code), pl = places[c];
+        depth[i] = from1 ? depth[up] + 1 : 0;
+        const list = pl && Array.isArray(pl.c) ? pl.c.map(([name, lat, lon]) => ({ name, lat, lon })) : located.filter((n) => !n.mt && n.repeater && n.pk.toLowerCase().startsWith(c.toLowerCase()));
         const n = self.key.startsWith(c.toUpperCase()) && self.key ? { ...me, guess: false } : choose(list, pl ? pl.sure : c.length > 2, prev);
         pos[i] = okCoord(n) ? n : prev;
         if (i < from || pos[i] === prev || netN >= MAX_NET) return;

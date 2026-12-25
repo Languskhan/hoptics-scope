@@ -47,7 +47,7 @@ export function insightsView(root, { stats, neighbours }) {
       const seg = pick([[1, '1h'], [6, '6h'], [24, '24h']], S.hours, (v) => load(v));
       if (!c) { clear(box).append(card('What uses the air', seg, h('div', { class: 'skel' }), slow())); return; }
       const r = airSum(c.T, c.whole);
-      if (!c.T.n) { clear(box).append(card('What uses the air', seg, h('div', { class: 'empty big', text: 'No packets in this time.' }))); return; }
+      if (!c.T.n) { clear(box).append(card('What uses the air', seg, h('div', { class: 'empty big', text: "No packets in this time. If that surprises you, see Help: the radio settings may not match your local mesh." }))); return; }
       const top = r.types.slice(0, 4), rest = new Set(r.types.slice(4).map((t) => t.type)), slot = c.T.step * 10;   // % of each slot
       const start = c.whole ? 0 : Math.ceil((c.T.oldest - c.T.from) / c.T.step), bins = c.T.bins.map((b, i) => [c.T.from + (i + 0.5) * c.T.step, b]).slice(start);
       const lines = [...top.map((t, i) => ({ name: typeName(t.type), color: COL[i], points: bins.map(([at, b]) => [at, (b.get(t.type) || 0) / slot]) })),
@@ -78,13 +78,23 @@ export function insightsView(root, { stats, neighbours }) {
     const what = h('input', { class: 'search', maxlength: 120, placeholder: 'New antenna, moved to the roof…', 'aria-label': 'What you changed' });
     const at = h('input', { class: 'search', type: 'datetime-local', value: local(Date.now()), 'aria-label': 'When you changed it' });
     const msg = h('p', { class: 'fine', role: 'status' }), log = h('div', { class: 'in-log' }), out = h('div', { class: 'view' });
-    const store = async (fn) => { let next; await saveConfig((b) => { next = cleanList(fn(cleanList(b.changes))); return { changes: next }; }, { restart: false }); list = next; };
+    // Saved, then read back a moment later: another tab or device saving at the same instant could have written over it.
+    const store = async (fn, ok) => {
+      for (let i = 0; i < 4; i++) {
+        await saveConfig((b) => ({ changes: cleanList(fn(cleanList(b.changes))) }), { restart: false });
+        await new Promise((r) => setTimeout(r, 700));
+        const r = await api('/api/plugins/settings?id=hoptics.scope'); list = cleanList(r?.config?.changes);
+        if (ok(list)) return;
+      }
+      throw new Error('something else keeps saving at the same time. Try again.');
+    };
     const add = async () => {
       const text = what.value.trim(), t = new Date(at.value).getTime() / 1000;
       if (!text) { what.focus(); return; }
       if (!Number.isFinite(t) || t > Date.now() / 1000 + 120) { msg.textContent = 'Pick a time that has already passed.'; return; }
+      if (list.length >= MAX_CHANGES) { msg.textContent = `The log holds ${MAX_CHANGES} changes. Delete an old one first.`; return; }
       btn.disabled = true; msg.textContent = 'Saving…';
-      try { const id = randomId(); await store((l) => [{ id, t: Math.round(t), text }, ...l]); what.value = ''; msg.textContent = 'Saved.'; S.open = id; paintLog(); show(); }
+      try { const id = randomId(); await store((l) => [{ id, t: Math.round(t), text }, ...l.filter((y) => y.id !== id)], (l) => l.some((y) => y.id === id)); what.value = ''; msg.textContent = 'Saved.'; S.open = id; paintLog(); show(); }
       catch (e) { msg.textContent = `Could not save: ${e.message}`; }
       btn.disabled = false;
     };
@@ -93,7 +103,7 @@ export function insightsView(root, { stats, neighbours }) {
     function del(x) {
       const b = h('button', { class: 'btn ghost sm', type: 'button', text: 'Delete', onclick: async () => {
         if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Delete it?'; setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Delete'; }, 4000); return; }
-        try { await store((l) => l.filter((y) => y.id !== x.id)); if (S.open === x.id) S.open = ''; if (live()) { paintLog(); show(); } } catch (e) { msg.textContent = `Could not delete: ${e.message}`; }
+        try { await store((l) => l.filter((y) => y.id !== x.id), (l) => !l.some((y) => y.id === x.id)); if (S.open === x.id) S.open = ''; if (live()) { paintLog(); show(); } } catch (e) { msg.textContent = `Could not delete: ${e.message}`; }
       } }); return b;
     }
     function paintLog() {
@@ -115,7 +125,7 @@ export function insightsView(root, { stats, neighbours }) {
     // one small question at a time: this runs on a Pi
     async function gather(x, w, now, still) {
       const hours = Math.ceil((now - w.from) / 3600) + 1, near = neighbours().filter((n) => n.repeater);
-      const L = (await api('/api/neighbor_links?limit=500'))?.links || [];
+      const L = (await api('/api/neighbor_links?limit=500').catch((e) => { throw /404/.test(e.message) ? new Error('This needs openHop 1.1.2 or newer. Update it from the openHop dashboard.') : e; }))?.links || [];
       const use = L.filter((l) => l && /^[0-9a-f]{2,8}$/i.test(l.peer_hash || '')).sort((a, b) => (b.sample_count || 0) - (a.sample_count || 0)).slice(0, 20), peers = [];
       for (const l of use) {
         const d = await api(`/api/neighbor_link_history?peer_hash=${l.peer_hash}&path_hash_size=${+l.path_hash_size || 1}&hours=${hours}&bucket_seconds=3600&limit=5000`, { timeout: 30000 });

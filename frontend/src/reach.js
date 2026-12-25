@@ -65,6 +65,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
 
   // ---------- picking a server: never chosen for anyone ----------
   function serverCard(why) {
+    if (!service.st.snap) return h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: "Scope's service isn't answering" })), h('p', { class: 'dim', text: `${service.st.err || 'No report yet.'} Reach needs it to look packets up.` }), h('button', { class: 'btn ghost sm', type: 'button', onclick: async () => { await service.load(); if (alive()) paint(); }, text: 'Try again' }));
     const msg = h('p', { class: 'fine' }), sn = service.st.snap?.network?.settings;
     const pick = async (s, b) => {
       b.disabled = true; msg.textContent = 'Saving…';
@@ -430,7 +431,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
   function paint() {
     undo?.(); undo = null; map?.destroy(); map = null; token += 1;
     clear(tabs).append(...TABS.map(([v, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.tab === v), class: S.tab === v ? 'on' : '', text: l, onclick: () => { S.tab = v; paint(); } })));
-    clear(src).append(server() ? `Reports from ${hostOf(server())}` : 'No server set');
+    clear(src).append(server() ? `Reports from ${hostOf(server())}` : service.st.snap ? 'No server set' : '');
     clear(body);
     undo = { follow: followTab, test: testTab, links: linksTab, log: logTab, trace: traceTab }[S.tab](body) || null;
   }
