@@ -44,6 +44,7 @@ with sync_playwright() as p:
         def look(where):
             at[0] = where; txt = g.evaluate("document.body.innerText")
             for w in re.findall(r'[^\n]*(?:NaN|undefined|\[object|Infinity|Invalid Date)[^\n]*', txt)[:3]: found.append((mode, where, 'text', w[:120]))
+            for w in re.findall(r'^\s*(?:null|true|false)\s*$', txt, re.M)[:2]: found.append((mode, where, 'stray text', w.strip()))
             if g.evaluate('window.__x'): found.append((mode, where, 'SCRIPT RAN'))
             if g.evaluate("document.querySelectorAll('.app img:not(.dmap-tiles img), .app script').length"): found.append((mode, where, 'MARKUP FROM DATA'))
             if g.evaluate('document.documentElement.scrollWidth > innerWidth + 1'): found.append((mode, where, 'sideways scroll', g.evaluate("[...document.querySelectorAll('.app *')].filter(e=>e.getBoundingClientRect().right>innerWidth+1&&!e.closest('svg')).slice(0,6).map(e=>e.tagName+'.'+e.className).join(' ')")))
