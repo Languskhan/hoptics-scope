@@ -5,10 +5,11 @@ import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
 import { reachView, openInReach } from './reach.js';
+import { insightsView } from './insights.js';
 import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['reach', 'Reach'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['reach', 'Reach'], ['insights', 'Insights'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -602,6 +603,7 @@ views.chat = (root) => {
 };
 views.meshtastic = (root) => meshtasticView(root, { drawer, closeDrawer, home: () => state.stats?.config?.repeater, goChat: (which) => { prefs.set('chatLayout', prefs.get('chatLayout') === 'meshcore' ? 'meshtastic' : prefs.get('chatLayout') || 'both'); go('chat'); } });
 
+views.insights = (root) => insightsView(root, { stats: () => state.stats, neighbours });
 views.reach = (root) => reachView(root, { drawer, go, nodes: neighbours, stats: () => state.stats });
 const followIt = (hash) => { openInReach(hash); closeDrawer(); go('reach'); };
 

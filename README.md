@@ -8,6 +8,7 @@ A command deck for your [openHop](https://github.com/openhop-dev/openhop_repeate
 - **Live Traffic:** a live list of packets your repeater hears, with filters and a plain-English story for each one.
 - **Chat on both meshes:** MeshCore (through your companion, with Message Detective: whether it went out, how many repeaters passed it on, whether it was delivered, and a **✓ Verified** mark once enough Hoptics Network observers, such as SacMesh's, heard it) and Meshtastic (channels and direct messages, with delivered and relayed status) side by side, or one at a time.
 - **Reach:** where your packets go. Follow one hop by hop on a map, test a new node and get a plain answer, see who hears you and who you hear, and keep a log of everything your repeater sends on. See [How to use Reach](#how-to-use-reach).
+- **Insights:** what uses your channel's airtime, whether a change you made helped, and which channels are active nearby. See [How to use Insights](#how-to-use-insights).
 - **Hoptics Network:** what your region's observers hear, your Hoptics boards included, next to what your repeater hears. Reads a CoreScope live feed or an MQTT broker you choose. Read-only and off until you pick a source. Optional **Make my own broker** guide sets up a password-protected MQTT broker on your Pi for your own boards.
 - **Alerts desk:** National Weather Service alerts and USGS earthquakes for your area. New alerts pop up ready to send to your alert channel. Nothing is ever sent automatically.
 
@@ -49,7 +50,7 @@ You must be signed in to the openHop dashboard; Scope uses the same login.
 
 ## How to use Reach
 
-Open **Reach** in the menu. It has four tabs.
+Open **Reach** in the menu. It has five tabs.
 
 **First, pick a server (optional).** Reach asks a public CoreScope server for the reports its observers uploaded. None is set for you: press your area's button on the Reach page, or **Use another CoreScope address** to type your own (it must start with `wss://`). The list has Australia, Belgium, Czechia, Germany (Rhineland), the United Kingdom, Chicago and Northern California. Without a server, Reach still shows what your own repeater hears.
 
@@ -59,6 +60,7 @@ Open **Reach** in the menu. It has four tabs.
 | **Test a node** | **This repeater:** press **Send one advert and listen**. **Another node:** type its name exactly as you set it (or the start of its key), press **Start listening**, then send a flood advert from it. | A plain answer (Working well, Getting out, Getting out barely, Nobody heard it), who heard it directly, what to try next, and how it compares with your last test of the same node. |
 | **Who hears you** | Opens on your repeater. Type a name and press **Check** for any other node. Needs a server. | The last 3 days of links in both directions (1 day when the server is slow), and a compass of how far the signal gets out each way. |
 | **TX log** | Tap a row to follow that packet. **Download CSV** saves the list. | Every flood packet your repeater sent on, whose echo it heard for each one, and how far away they are. No server needed. |
+| **Trace a route** | Tap up to 6 repeaters in order (or type a name), then **Send one trace**. | One small packet goes along that exact route and back, and you see the signal at every step, both ways, with the weakest one marked. Needs an openHop version that has trace. No server needed. |
 
 **Trying a new antenna or spot?** Test the node, make the change, then test it again. The second answer says how much better or worse it did. Results are remembered in the browser you test from.
 
@@ -74,6 +76,25 @@ Open **Reach** in the menu. It has four tabs.
 **Listening only** in Who hears you marks an observer that wasn't seen repeating anything in that time, so there is nothing to hear back from it.
 
 **On the Scope map:** violet chirps are packets other observers reported (from Hoptics Network), and mint ones show a repeater picking up yours. A trail stays for about 7 seconds after each one; dotted trails are likely routes. **Settings > Other packets on the Scope map** picks between the whole server, only the regions you follow, or none.
+
+## How to use Insights
+
+Open **Insights** in the menu. Everything on it comes from your repeater's own records, and nothing on it transmits.
+
+| Tab | What to do | What you get |
+| --- | --- | --- |
+| **Airtime** | Pick 1h, 6h or 24h. | How much of the time the channel is in use, and which packet types use it. A few long packets can use more air than many short ones. |
+| **Before and after** | Type what you changed and when, then **Add to the log**. You can log a change you already made. Tap a change to compare; press **Delete** twice to remove one. | How strongly you hear the same neighbours before and after, the noise floor, packets a day, and who is new or no longer heard. It uses up to 7 whole days on each side, so the first answer comes a day after the change. |
+| **Channels** | Pick 24h, 3d or 7d. Add a channel name people use near you. | Which hashtag channels are active, how busy they are and how far they come from. Channels Scope can't name show as a code. |
+
+**Good to know**
+- Airtime is worked out from each packet's length and your radio settings, the same way the radio does it. It counts only what your repeater could hear and send.
+- On a very busy repeater, Airtime covers the newest 24,000 packets and says how far back that goes.
+- Before and after shows how well **you hear them**. For how well **they hear you**, use **Reach > Test a node** before and after the change.
+- A neighbour needs at least 20 readings on both sides to count. One neighbour moving can be a change at their end; most of them moving the same way points to yours.
+- openHop keeps about a month of history unless you changed that, so older changes can't be compared.
+- The change log is kept in Scope's settings on the repeater, so everyone who signs in sees it. Added channel names are kept in your browser.
+- Channels are recognised by name only. Scope never opens a message on this page, and private channels stay unknown.
 
 ## Hoptics MT radios
 
@@ -143,7 +164,7 @@ Find your computer's address: Windows `ipconfig` (IPv4 Address), Mac `ipconfig g
 - The service opens **no network port**. It writes its results where only signed-in openHop users can read them. It reaches out only to the services you turn on: weather, earthquakes, Hoptics Network, and your Meshtastic node.
 - Mesh names and messages are always shown as plain text, never run as code.
 - Hoptics Network is **read-only**: it never publishes or sends on the mesh. Connections are encrypted with the certificate checked; plain `ws://` and plain TCP are refused unless the server is on your own network, and a password is never sent unencrypted to the internet. Messages are size- and rate-capped and checked before use. For a CoreScope feed, Scope also reads that server's public observer list every 30 minutes to learn each observer's region (no redirects followed).
-- **Reach** only reads. It asks the CoreScope server you picked about one packet or node at a time, over https with the certificate checked and no redirects followed, with every reply size-capped and checked. That server sees your repeater's internet address and what you looked up. The one thing Reach sends on the mesh is a single flood advert, and only when you press **Send one advert and listen**.
+- **Reach** only reads. It asks the CoreScope server you picked about one packet or node at a time, over https with the certificate checked and no redirects followed, with every reply size-capped and checked. That server sees your repeater's internet address and what you looked up. Reach sends on the mesh only when you press a button: **Send one advert and listen** sends a single flood advert, and **Send one trace** sends a single trace packet, at most one every 10 seconds.
 - An MQTT password is kept in the plugin's settings on the repeater, which signed-in openHop users can read. Scope never shows it on the page or puts it in the status data.
 - **Make my own broker** never runs anything on the Pi by itself: it shows the commands and you paste them. The broker it sets up (Mosquitto) refuses guests, needs the password, only carries the `meshcore/` and `msh/` topics, and is for your home network: never port-forward 1883 on your router. On your own network it is plain MQTT, so use a strong Wi-Fi password.
 - **Meshtastic:** Scope only ever sends the text messages you type. It never changes the node's settings, sends admin commands, or broadcasts positions. Messages go out at most one every 3 seconds. A Wi-Fi node or Hoptics Link computer must be on your own network (checked after the name is looked up). A Hoptics MT radio is reached over HTTPS only. Scope trusts the radio's certificate the first time it connects after each Save and refuses a different one after that, so nothing else on your network can pose as the radio and collect the PIN. One wrong PIN and Scope stops trying until you save again, so it can never lock you out of your own radio. The PIN is kept in Scope's settings on the Pi (like the MQTT password: readable by signed-in openHop users, never shown on the Scope page or in its status data). A USB port is only opened if no other program has it open, so Scope can never take your repeater's own radio, and it is locked to Scope while connected. The page never talks to the node: it hands your message to the Scope service through the plugin settings (saved without a restart).

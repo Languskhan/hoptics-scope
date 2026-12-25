@@ -1,12 +1,13 @@
 // Hoptics Reach — the page: follow a packet, test a node, who hears you, and everything you've sent.
 // The Scope service does the asking (see hoptics_scope_reach.py); without a server the page still works from what
 // your own repeater heard. All names from the mesh are set as text.
-import { h, clear, icon, api, feed, service, saveConfig, prefs, randomId, self, typeName, PAYLOAD_KEY, num, ago, clock, dist, compass } from './core.js';
+import { h, clear, icon, api, linkQuality, feed, service, saveConfig, prefs, randomId, self, typeName, PAYLOAD_KEY, num, ago, clock, dist, compass } from './core.js';
 import { follow, sentLog, testVerdict, testLine, readAdvert, pathOf, placed, kmBetween, bearing } from './reachlib.js';
+import { traceBytes, thereAndBack, traceLegs } from './insightlib.js';
 import { replayMap } from './replay.js';
 import { SERVERS } from './servers.js';
 
-const TABS = [['follow', 'Follow a packet'], ['test', 'Test a node'], ['links', 'Who hears you'], ['log', 'TX log']];
+const TABS = [['follow', 'Follow a packet'], ['test', 'Test a node'], ['links', 'Who hears you'], ['log', 'TX log'], ['trace', 'Trace a route']];
 const S = { tab: 'follow', hash: '', packets: null, log: [], done: new Map(), links: new Map(), test: null, target: null };
 export function openInReach(hash) { S.tab = 'follow'; S.hash = String(hash || '').toLowerCase().slice(0, 16); }
 
@@ -377,13 +378,59 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     return () => clearInterval(t);
   }
 
+  // ---------- trace a route: one packet along an exact path, and the signal at every step ----------
+  function traceTab(box) {
+    const my = token, live = () => alive() && token === my, mode = stats()?.config?.mesh?.path_hash_mode, size = traceBytes(mode);
+    const reps = known.filter((n) => n.repeater && /^[0-9a-f]{64}$/i.test(n.pk)), direct = reps.filter((n) => n.zero).sort((a, b) => (b.snr ?? -99) - (a.snr ?? -99));
+    const code = (n) => n.pk.slice(0, size * 2).toUpperCase(), nameOf = (c) => (self.key.toUpperCase().startsWith(c) || c === S.meCode ? home().name : route.find((n) => code(n) === c)?.name.trim() || c);
+    let route = (S.route || []).map((pk) => reps.find((n) => n.pk === pk)).filter(Boolean), busy = false;
+    const q = h('input', { class: 'search', list: 'rc-reps', maxlength: 64, placeholder: 'Repeater name', 'aria-label': 'Repeater to add' }), names = h('datalist', { id: 'rc-reps' }, reps.slice(0, 500).map((n) => h('option', { value: n.name })));
+    const chips = h('div', { class: 'chips' }), quick = h('div', { class: 'chips' }), out = h('div', { class: 'view' }), msg = h('p', { class: 'fine', role: 'status' });
+    const go1 = h('button', { class: 'btn primary', type: 'button', onclick: () => send(), text: 'Send one trace' });
+    const add = (n) => { if (!n || route.length >= 6) { msg.textContent = n ? 'Six repeaters is the most for one trace.' : ''; return; } if (route.at(-1) === n) return; msg.textContent = ''; route.push(n); draw(); };
+    const typed = () => { const v = q.value.trim().toLowerCase(); if (!v) return; const m = reps.filter((n) => n.name.trim().toLowerCase() === v || (v.length >= 4 && n.pk.toLowerCase().startsWith(v))); if (m.length === 1) { q.value = ''; add(m[0]); } else msg.textContent = m.length ? 'More than one repeater has that name. Type the start of its key instead.' : "Your repeater hasn't heard a repeater with that name."; };
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') typed(); });
+    function draw() {
+      S.route = route.map((n) => n.pk);
+      clear(chips).append(h('span', { class: 'chip c1', text: home().name }), ...route.map((n, i) => h('button', { class: 'chip', type: 'button', title: 'Remove', onclick: () => { route.splice(i, 1); draw(); }, text: `→ ${n.name.trim()} ×` })), route.length ? h('span', { class: 'chip c1', text: '→ and back the same way' }) : h('span', { class: 'rc-none', text: 'Pick the first repeater below' }));
+      clear(quick).append(...direct.filter((n) => n !== route.at(-1)).slice(0, 10).map((n) => h('button', { class: 'chip', type: 'button', onclick: () => add(n), text: `+ ${n.name.trim()}` })));
+      go1.disabled = busy || !route.length;
+      if (route.length && !route[0].zero) msg.textContent = `Your repeater hasn't heard ${route[0].name.trim()} directly, so the first step may fail.`;
+    }
+    async function send() {
+      const codes = thereAndBack(route.map(code)), first = route.map((n) => n.name.trim()).join(', '); if (!codes.length || busy) return;
+      const secs = Math.min(45, 10 + 3 * codes.length); busy = true; draw();
+      clear(out).append(h('section', { class: 'card glass' }, h('div', { class: 'verdict t-c1' }, h('b', { text: 'Trace sent. Waiting for it to come back…' }), h('p', { text: `${codes.length + 1} radio steps, up to ${secs} seconds.` }))));
+      let r = null, err = '';
+      try { r = await api('/api/trace', { method: 'POST', body: { path: codes, path_hash_mode: mode === 1 || mode === 2 ? mode : 0, timeout: secs }, timeout: (secs + 8) * 1000 }); if (!Array.isArray(r?.path)) throw new Error(r?.error || 'No answer came back.'); } catch (e) { err = e.message; }
+      if (live()) {
+        if (r && !err) result(traceLegs(r), r.rtt_ms);
+        else clear(out).append(h('section', { class: 'card glass' }, /404/.test(err) ? h('div', { class: 'verdict t-warn' }, h('b', { text: 'Needs a newer openHop' }), h('p', { text: 'This openHop version has no trace feature. Update it from the openHop dashboard.' }))
+          : h('div', { class: 'verdict t-warn' }, h('b', { text: 'It didn\'t come back' }), h('p', { text: /timeout|abort/i.test(err) ? `One step out of ${codes.length + 1} was missed. A trace isn't retried, so one lost packet ends it.` : err }), h('ul', null, ['Try once more: a single miss means little.', first.includes(',') ? `Then try ${route[0].name.trim()} alone, and add the others one at a time to find the weak step.` : `${route[0].name.trim()} may not hear you, even though you hear it.`, 'Some repeaters have repeating turned off, or run firmware too old for this trace size.'].map((t) => h('li', { text: t }))))));
+      }
+      await wait(10000); busy = false; if (live()) draw();      // leave the air free between traces
+    }
+    function result(legs, ms) {
+      const weak = legs.filter((l) => l.snr != null).sort((a, b) => a.snr - b.snr)[0], limit = { 7: -7.5, 8: -10, 9: -12.5, 10: -15, 11: -17.5, 12: -20 }[sf()] ?? -12.5, spare = weak ? weak.snr - limit : null;
+      S.meCode = legs[0]?.from;
+      clear(out).append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'The route works' }), h('span', { class: 'muted', text: `There and back in ${num(ms / 1000, 1)} s` })),
+        weak ? h('div', { class: `verdict t-${spare < 3 ? 'warn' : 'good'}` }, h('b', { text: `Weakest step: ${nameOf(weak.from)} to ${nameOf(weak.to)}` }), h('p', { text: `${num(weak.snr, 1)} dB. SF${sf()} stops working near ${limit} dB, so there ${spare < 3 ? 'is little to spare' : `is ${num(spare)} dB to spare`}.` })) : null,
+        h('div', { class: 'ptable' }, legs.map((l) => { const lq = linkQuality(l.snr); return h('div', { class: `prow rc-leg${l === weak ? ' on' : ''}` }, h('span', { text: `${nameOf(l.from)} → ${nameOf(l.to)}` }), h('span', { class: `mono t-${lq.tone}`, text: l.snr == null ? '—' : `${num(l.snr, 1)} dB` }), h('span', { class: 'dim', text: lq.label })); })),
+        h('p', { class: 'fine', text: 'Each line is how well the second one heard the first. The two directions often differ. One trace is a snapshot, so run it a few times before moving an antenna.' })));
+    }
+    draw();
+    box.append(h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Trace a route' })), h('p', { class: 'dim', text: 'Sends one small packet along the repeaters you pick and back, and shows the signal at every step. It transmits only when you press the button.' }), chips,
+      h('div', { class: 'sub' }, h('h4', { text: route.length ? 'Add the next one' : 'Repeaters you hear directly' }), quick, h('div', { class: 'row gap rc-go' }, q, names, h('button', { class: 'btn ghost', type: 'button', onclick: typed, text: 'Add' }))), h('div', { class: 'row gap rc-go' }, go1), msg), out);
+    return null;
+  }
+
   let undo = null;
   function paint() {
     undo?.(); undo = null; map?.destroy(); map = null; token += 1;
     clear(tabs).append(...TABS.map(([v, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.tab === v), class: S.tab === v ? 'on' : '', text: l, onclick: () => { S.tab = v; paint(); } })));
     clear(src).append(server() ? `Reports from ${hostOf(server())}` : 'No server set');
     clear(body);
-    undo = { follow: followTab, test: testTab, links: linksTab, log: logTab }[S.tab](body) || null;
+    undo = { follow: followTab, test: testTab, links: linksTab, log: logTab, trace: traceTab }[S.tab](body) || null;
   }
   body.append(h('div', { class: 'skel' }));
   (service.st.snap ? Promise.resolve() : service.load()).then(() => { if (alive()) paint(); });

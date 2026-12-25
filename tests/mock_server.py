@@ -15,7 +15,7 @@ def series(h):
     def s(name, typ, f): return {"name": name, "type": typ, "data": [[t, f(i)] for i, t in enumerate(ts)]}
     return {"timestamps": ts, "series": [s("rx", "rx_count", lambda i: 20 + 8 * math.sin(i / 6) + random.random() * 5), s("tx", "tx_count", lambda i: 9 + 4 * math.sin(i / 5) + random.random() * 3), s("drop", "drop_count", lambda i: 6 + random.random() * 4), s("snr", "avg_snr", lambda i: 3 + math.sin(i / 9) * 2), s("rssi", "avg_rssi", lambda i: -96 + random.random() * 4), s("nc", "neighbor_count", lambda i: 230 + i // 10)]}
 API = {
- "/api/stats": {"local_hash": "5e29d0b6", "rx_count": 48211, "forwarded_count": 20113, "dropped_count": 21007, "rx_per_hour": 1204, "forwarded_per_hour": 498, "uptime_seconds": 412000, "noise_floor_dbm": -111.5, "neighbors": {"%064x" % random.getrandbits(256): nb(i) for i in range(60)}, "config": {"node_name": "BLUFFS_G3_OH", "repeater": {"mode": "forward", "latitude": LAT, "longitude": LON, "max_flood_hops": 64}}},
+ "/api/stats": {"local_hash": "5e29d0b6", "rx_count": 48211, "forwarded_count": 20113, "dropped_count": 21007, "rx_per_hour": 1204, "forwarded_per_hour": 498, "uptime_seconds": 412000, "noise_floor_dbm": -111.5, "neighbors": {"%064x" % random.getrandbits(256): nb(i) for i in range(60)}, "config": {"node_name": "BLUFFS_G3_OH", "mesh": {"path_hash_mode": 1}, "repeater": {"mode": "forward", "latitude": LAT, "longitude": LON, "max_flood_hops": 64}}},
  "/api/hardware_stats": {"success": True, "data": {"cpu": {"usage_percent": 23, "count": 4, "frequency": 1000, "load_avg": {"1": .4, "5": .5, "15": .45}}, "memory": {"total": 4e8, "used": 2.1e8, "usage_percent": 52}, "disk": {"total": 3e10, "free": 2e10, "usage_percent": 33}, "network": {"bytes_sent": 1e9, "bytes_recv": 2e9}, "system": {"uptime": 500000, "os": "Linux", "kernel": "6.6.51", "arch": "aarch64"}, "temperatures": {"cpu_thermal": 48.2}}},
  "/api/packet_stats": {"success": True, "data": {"packet_types": [{"type": 4, "count": 9000}, {"type": 5, "count": 6100}, {"type": 2, "count": 1200}, {"type": 3, "count": 900}, {"type": 8, "count": 400}, {"type": 9, "count": 120}], "drop_reasons": [{"reason": "duplicate", "count": 8200}, {"reason": "hop_limit", "count": 1400}, {"reason": "score_threshold", "count": 900}]}},
  "/api/companion/": {"success": True, "data": [{"companion_name": "Open hop Companion rptr", "node_name": "Bluffs G3 Companion", "is_running": False, "contacts_count": 243, "channels_count": 14, "max_contacts": 1000, "offline_queue_size": 512}]},
@@ -61,12 +61,23 @@ def reach_runtime(rt):
     if not OFF: rt["network"] = _col.snapshot(NETCFG)
     else: rt["network"] = {"settings": {"net_source": "off"}, "state": "off"}
     rt["reach"] = REACH.snapshot(_col.live_hops()); return rt
+GRP = ['112bf9921f44c6cfdd089f67352929deb5eb2b', 'd9b4009e3cf004c20fd4d00af259a0c73a5dc22a647ac92e8817cdbc93815bad91e705', '86a4cdbb4c4a9b0b21d6a78ff9af97d2210a8a']
+BULK = [dict(pkt(i), timestamp=now - i * 14, length={4: 130, 5: 60, 2: 50}.get(pkt(i)["type"], 20), rx_radio_id="r0", packet_hash="%016X" % (i // 2), payload=GRP[i // 2 % 5 % 3]) for i in range(9000)]
+for x in BULK: x["length"] = {4: 130, 5: 60, 2: 50}.get(x["type"], 20)
+CHANGES = [{"id": "c1", "t": now - 3 * 86400 - 900, "text": "New 8 dBi antenna <b>on the roof</b>"}, {"id": "c2", "t": now - 3600, "text": "Swapped the coax"}]
 class H(SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
     def j(self, o): b = json.dumps(o).encode(); self.send_response(200); self.send_header('Content-Type', 'application/json'); self.end_headers(); self.wfile.write(b)
     def do_GET(self):
         p = self.path.split('?')[0]; q = self.path.split('?')[1] if '?' in self.path else ''
         hrs = float(dict(x.split('=') for x in q.split('&') if '=' in x).get('hours', 6))
+        Q = dict(x.split('=') for x in q.split('&') if '=' in x)
+        if p == '/api/packet_stats': return self.j({"success": True, "data": dict(API[p]["data"], total_packets=int(hrs * (500 if hrs < 72 else 460)))})
+        if p == '/api/bulk_packets': o, n = int(Q['offset']), int(Q['limit']); return self.j({"success": True, "data": [x for x in BULK if x["timestamp"] >= float(Q['start_timestamp'])][o:o + n]})
+        if p == '/api/filtered_packets': return self.j({"success": True, "data": [x for x in BULK if x["type"] == int(Q['type']) and x["timestamp"] >= float(Q['start_timestamp'])]})
+        if p == '/api/neighbor_links': return self.j({"success": True, "data": {"links": [{"peer_hash": c, "path_hash_size": 2, "sample_count": 900 - i} for i, c in enumerate(CODES[:9] + ["FFEE"])]}})
+        if p == '/api/neighbor_link_history':
+            i = (CODES + ["FFEE"]).index(Q['peer_hash']); return self.j({"success": True, "data": {"buckets": [{"timestamp": int(now // 3600 - k) * 3600, "n": 4, "snr": (3 if k < 72 else 0) + i % 4 + math.sin(k)} for k in range(int(hrs)) if not (i == 2 and k < 72) and not (i == 5 and k >= 72)]}})
         if p in API: return self.j(API[p])
         if p == '/api/plugins/runtime' and DATA:
             try: rt = json.load(open(os.path.join(DATA, 'runtime.json')))
@@ -74,7 +85,7 @@ class H(SimpleHTTPRequestHandler):
             rt['network'] = NETSNAP; return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': rt}})
         if p == '/api/plugins/runtime': return self.j({'success': True, 'data': {'id': 'hoptics.scope', 'exists': True, 'runtime': reach_runtime({'updated': now - 40, 'config': {'lat': LAT, 'lon': LON, 'radius_km': 150, 'quake_min_mag': 3, 'channel': '#alert'}, 'network': NETSNAP, 'errors': [], 'alerts': [{'id': 'nws:1', 'source': 'NWS', 'title': 'Dense Fog Advisory', 'area': 'Western Yolo County', 'severity': 'minor', 'text': 'NWS: Dense Fog Advisory - Western Yolo County until 12:00', 'detail': 'Visibility one quarter mile or less in dense fog.', 'instruction': 'Slow down and use low beams.', 'at': '', 'expires': ''}, {'id': 'usgs:1', 'source': 'USGS', 'title': 'M4.2 earthquake', 'area': '10 km N of Folsom, CA', 'severity': 'moderate', 'text': 'QUAKE M4.2 10 km N of Folsom, CA 23:53', 'detail': '', 'instruction': '', 'at': '', 'expires': ''}]})}})
         if p == '/api/plugins/settings' and DATA: return self.j({'success': True, 'data': {'config': live_config()}})
-        if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine']}}})
+        if p == '/api/plugins/settings': return self.j({'success': True, 'data': {'config': {'lat': LAT, 'lon': LON, 'mqtt_pass': 'x', 'net_source': 'corescope', 'net_mine': NETCFG['net_mine'], 'changes': CHANGES}}})
         if p == '/api/companion/channels': return self.j({'success': True, 'data': [{'index': 0, 'name': 'Public'}, {'index': 13, 'name': '#alert'}]})
         if p == '/api/recent_packets' and 'limit=1000' in q: return self.j(sorted(SENT, key=lambda x: -x['timestamp']))
         if p == '/api/recent_packets': return self.j([dict(pkt(i), packet_hash=NETSNAP['recent'][i]['hash'].lower()) if i < 12 else pkt(i) for i in range(120)])
@@ -95,6 +106,11 @@ class H2(H):
             body = json.loads(b)
             tmp = os.path.join(DATA, '.cfg.tmp'); json.dump(body['config'], open(tmp, 'w')); os.replace(tmp, os.path.join(DATA, 'config.json'))
             if body.get('restart'): start_service()
+        if self.path.startswith('/api/plugins/settings') and 'changes' in b.decode(): CHANGES[:] = json.loads(b)['config'].get('changes', [])
+        if self.path == '/api/trace':
+            t = json.loads(b); time.sleep(.6)
+            if len(t['path']) == 1 and t['path'][0] == CODES[1]: return self.j({"success": False, "error": "Trace timeout after 13s"})
+            return self.j({"success": True, "data": {"path": ["0x5e29"] + ["0x" + c.lower() for c in t['path']] + ["0x5e29"], "path_snrs": [(30 - 9 * i) & 255 for i in range(len(t['path']))], "snr_db": 6.5, "rtt_ms": 2210.4}})
         if self.path.startswith('/api/plugins/settings'): REACH.ask(hr.ask_config(json.loads(b).get('config')))
         if self.path.startswith('/api/send_advert'): FAKE.advert(ME, 'Bluffs <b>G3</b>', LAT, LON)
         self.j({'success': True})
