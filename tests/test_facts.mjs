@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { signal, snrLimit, dropInfo, whereWent, pathStory, HELP } from '../frontend/src/facts.js';
 // openHop 1.1.5 repeater/engine.py DropReason, with the endings it adds
-const ALL = ['Duplicate', 'Max flood hops limit reached (64/64)', 'Path hop count at maximum (63), cannot append', 'Path would exceed MAX_PATH_SIZE', 'Direct: no path', 'Direct: not for us', 'Unscoped flood policy disabled', 'Transport code not allowed to flood', 'FLOOD loop detected (minimal)', 'Marked do not retransmit', 'Repeat disabled', 'No TX mode', 'Duty cycle limit', 'Empty payload', 'Path too long', 'Invalid advert packet', 'Multipart: not direct-routed', 'trace_received', 'TX failed', 'TX failed (deferred)'];
+const ALL = ['Duplicate', 'Max flood hops limit reached (64/64)', 'Path hop count at maximum (63), cannot append', 'Path would exceed MAX_PATH_SIZE', 'Direct: no path', 'Direct: not for us', 'Unscoped flood policy disabled', 'Transport code not allowed to flood', 'FLOOD loop detected (minimal)', 'Marked do not retransmit', 'Repeat disabled', 'No TX mode', 'Duty cycle limit', 'Empty payload', 'Path too long', 'Invalid advert packet', 'Multipart: not direct-routed', 'trace_received', 'advert rate limit exceeded', 'advert penalty box active (12.3s remaining)', 'TX failed', 'TX failed (deferred)'];
 for (const r of ALL) assert(!r.startsWith(dropInfo(r).label), `${r} has no plain wording`);
 assert.deepEqual(ALL.filter((r) => !dropInfo(r).ok), ['Unscoped flood policy disabled', 'Repeat disabled', 'No TX mode', 'Duty cycle limit', 'TX failed', 'TX failed (deferred)']);
 assert.equal(dropInfo('my_rule <b>').label, 'my rule <b>'); assert.equal(dropInfo(null).label, 'Not given');

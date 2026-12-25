@@ -23,6 +23,7 @@ const ASIDE = 'aside';
 const DROPS = [
   [/^handled here$/i, 'Meant for this repeater', ASIDE, 'Normal. The packet was for your repeater or a companion on it, so there was nothing to pass on.'],
   [/^trace_received/i, 'A trace that ended here', ASIDE, 'Normal. A trace route finished at your repeater.'],
+  [/^advert (rate limit|penalty)/i, 'Node adverting too often', true, 'One node sent adverts faster than your openHop advert limit allows, so your repeater skipped some to save airtime.'],
   [/^tx failed/i, 'Radio couldn\'t send', false, 'Your repeater tried to pass it on and the radio refused. If this keeps happening, check the radio in openHop.'],
   [/^duplicate/i, 'Already sent (a copy)', ASIDE, 'Normal. Several repeaters carry the same packet, and yours ignores copies of one it already handled. This saves airtime.'],
   [/^max flood hops/i, 'Reached your hop limit', true, 'The packet had already been through as many repeaters as your repeater allows (openHop\'s max flood hops). A higher limit carries packets farther and uses more airtime.'],
