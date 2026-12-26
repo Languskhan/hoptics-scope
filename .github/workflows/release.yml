@@ -1,7 +1,8 @@
 name: Attach the wheel to a release
 
-# Builds the plugin wheel from the tag's source and attaches it to the release,
-# so "Install wheel" in openHop always has a file to download.
+# If a release was published without its files, builds the wheel from the tag's source and attaches it,
+# with hoptics_link.py. A file that is already there is never replaced: the openHop catalogue pins the
+# wheel's SHA-256, and a rebuilt wheel has a different one.
 
 on:
   release:
@@ -44,8 +45,17 @@ jobs:
             *) echo "::error::$WHEEL does not match tag $TAG"; exit 1 ;;
           esac
 
-      - name: Attach it to the release
+      - name: Attach what is missing
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" dist/*.whl --clobber --repo "$GITHUB_REPOSITORY"
+        run: |
+          HAVE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[].name')
+          for f in dist/*.whl tools/hoptics_link.py; do
+            [ -f "$f" ] || continue
+            if grep -qxF "$(basename "$f")" <<< "$HAVE"; then
+              echo "$(basename "$f") is already attached: left alone"
+            else
+              gh release upload "$TAG" "$f" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
