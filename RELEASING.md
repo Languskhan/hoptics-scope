@@ -14,4 +14,4 @@ The number is kept in four places, and they must match: `pyproject.toml`, `openh
 | 0.8.11 | Released from the `release/0.8.11` branch: 0.8.10 plus the fixes from the catalogue review (openhop-plugin-catalogue PR 92). `main` also had an unreleased 0.8.11, the first Reach build. They are not the same. |
 | 0.8.12 to 0.8.21 | Development builds on `main`, never released. Don't reuse them. |
 | 0.8.22 | The newest features plus the 0.8.11 fixes. |
-| 0.9.0 to 0.9.6 | Used by the Chasqui test line (0.9.3 was a pre-release). Don't reuse them. |
+| 0.9.0 to 0.9.18 | Used by the Chasqui test line (0.9.3 was a pre-release; the branches here stop at 0.9.6). Don't reuse them. |
