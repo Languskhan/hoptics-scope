@@ -1,6 +1,9 @@
 // Hoptics Scope — core: DOM helper, auth, API, live packet feed, formatting.
 // Security: every piece of mesh/radio text is set with textContent, never innerHTML.
 
+import { signal } from './facts.js';
+import { Minutes } from './counts.js';
+
 export const PLUGIN_ID = 'hoptics.scope';
 const TOKEN_KEY = 'pymc_jwt_token';      // set by the openHop dashboard login
 const CLIENT_KEY = 'pymc_client_id';
@@ -48,8 +51,11 @@ export const typingIn = (el) => { const a = document.activeElement; return !!(a 
 // Inline icon set (stroke icons, 24px grid). Paths are constants we own.
 const ICONS = {
   deck: 'M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z',
+  reach: 'M12 12m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7.8 16.2a6 6 0 0 1 0-8.4M16.2 7.8a6 6 0 0 1 0 8.4M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2',
+  insights: 'M4 20V10M10 20V4M16 20v-7M22 20H2',
   live: 'M3 12h4l3-8 4 16 3-8h4',
   nodes: 'M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0M5 5l4.5 4.5M19 5l-4.5 4.5M5 19l4.5-4.5M19 19l-4.5-4.5',
+  help: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 17h.01',
   chat: 'M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z',
   system: 'M4 6h16v10H4zM8 20h8M12 16v4',
   settings: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
@@ -106,6 +112,13 @@ export const prefs = (() => {
   };
 })();
 
+// This repeater's own key: `key` is the start of it (hex), `full` the whole node once a server has named it.
+export const self = { key: '', full: null };
+export async function loadSelf(localHash) {
+  self.key = String(localHash || '').replace(/^0x/i, '').replace(/[^0-9a-f]/gi, '').slice(0, 64).toUpperCase();
+  try { const t = await api('/api/trace_info'), k = String(t?.hashes?.['4'] || '').replace(/^0x/i, ''); if (/^[0-9a-f]{8}$/i.test(k)) self.key = k.toUpperCase(); } catch (e) { if (e instanceof AuthError) throw e; /* older openHop: the short hash will do */ }
+}
+
 // ---------- auth + API ----------
 export function token() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
 export function clientId() { try { return localStorage.getItem(CLIENT_KEY) || ''; } catch { return ''; } }
@@ -130,8 +143,15 @@ export async function api(path, { method = 'GET', body, timeout = 12000 } = {}) 
     const j = await r.json();
     if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
     return j && typeof j === 'object' && 'data' in j && 'success' in j ? j.data : j;
+  } catch (e) {                                    // say what happened in plain words
+    if (e?.name === 'AbortError') throw new Error('openHop took too long to answer (timeout).');
+    if (e instanceof TypeError) throw new Error("Couldn't reach openHop. Check that your repeater is on and on the same network.");
+    throw e;
   } finally { clearTimeout(timer); }
 }
+
+// Packets a minute, counted from openHop's stored packets and shared by every page.
+export const minutes = new Minutes((from, to, limit) => api(`/api/airtime_data?start_timestamp=${from}&end_timestamp=${to}&limit=${limit}`, { timeout: 45000 }));
 
 // openHop replaces the plugin's settings whole, so merge a change into what is saved (alerts, network,
 // Meshtastic and the shared dashboard layout all live there). Saves run one at a time so two quick
@@ -140,7 +160,9 @@ let saveChain = Promise.resolve();
 export function saveConfig(patch, { restart = true } = {}) {
   const run = async () => {
     const cur = await api(`/api/plugins/settings?id=${PLUGIN_ID}`);
-    const base = cur?.config && typeof cur.config === 'object' ? cur.config : {};
+    // never build on settings that couldn't be read: saving would wipe the rest
+    if (!cur?.config || typeof cur.config !== 'object' || Array.isArray(cur.config)) throw new Error("openHop didn't return Scope's settings, so nothing was saved. Try again.");
+    const base = cur.config;
     const config = { ...base, ...(typeof patch === 'function' ? patch(base) : patch) };
     return api('/api/plugins/settings', { method: 'POST', body: { id: PLUGIN_ID, restart, config } });
   };
@@ -233,7 +255,7 @@ export const feed = (() => {
     if (ws && ws.readyState <= 1) return;
     setStatus(tries ? 'reconnecting' : 'connecting');
     ws = new WebSocket(wsUrl('/ws/packets', { token: t, client_id: clientId() }));
-    ws.onopen = () => { tries = 0; lastMsg = Date.now(); setStatus('live'); };
+    ws.onopen = () => { if (lastMsg) seed(); tries = 0; lastMsg = Date.now(); setStatus('live'); };
     ws.onmessage = (ev) => {
       lastMsg = Date.now();
       if (typeof ev.data !== 'string' || ev.data.length > 65536) return;
@@ -256,7 +278,9 @@ export const feed = (() => {
   async function seed() {
     try {
       const list = await api('/api/recent_packets?limit=200');
-      if (Array.isArray(list)) { state.packets = list.slice(0, MAX_PACKETS); bus.emit('seed'); }
+      if (!Array.isArray(list)) return;            // add what the live feed missed (first load, or while it was cut off), never twice
+      const id = (p) => `${p.packet_hash}|${Math.round(p.timestamp * 100)}|${p.transmitted ? 1 : 0}`, have = new Set(state.packets.map(id));
+      state.packets = [...state.packets, ...list.filter((p) => p && !have.has(id(p)))].sort((a, b) => b.timestamp - a.timestamp).slice(0, MAX_PACKETS); bus.emit('seed');
     } catch { /* live feed will fill it */ }
   }
   return { state, on: bus.on, connect, seed };
@@ -270,9 +294,11 @@ export const typeName = (t) => PAYLOAD[t] ?? `Type ${t}`;
 export const routeName = (r) => ROUTE[r] ?? `Route ${r}`;
 
 // ---------- formatting ----------
+// a usable place on the map, or null: both numbers, in range, and not the 0,0 a node sends when it has no location
+export const place = (lat, lon) => { const a = lat == null || lat === '' ? NaN : Number(lat), b = lon == null || lon === '' ? NaN : Number(lon); return Math.abs(a) <= 85 && Math.abs(b) <= 180 && !(Math.abs(a) < 0.01 && Math.abs(b) < 0.01) ? [a, b] : null; };
 export const num = (n, d = 0) => (n == null || !isFinite(n) ? '—' : Number(n).toLocaleString(undefined, { maximumFractionDigits: d, minimumFractionDigits: d }));
 export function ago(sec) {
-  if (!sec) return '—';
+  if (!sec || !isFinite(sec)) return '—';
   const s = Math.max(0, Date.now() / 1000 - sec);
   if (s < 60) return `${Math.floor(s)}s ago`;
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
@@ -280,12 +306,12 @@ export function ago(sec) {
   return `${Math.floor(s / 86400)}d ago`;
 }
 export function dur(sec) {
-  if (!sec && sec !== 0) return '—';
+  if (sec == null || !isFinite(sec)) return '—';
   const d = Math.floor(sec / 86400), hh = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60);
   return d ? `${d}d ${hh}h` : hh ? `${hh}h ${m}m` : `${m}m`;
 }
-export const clock = (sec, secs = true) => new Date(sec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined });
-export const bytes = (b) => { if (!b && b !== 0) return '—'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(i ? 1 : 0)} ${u[i]}`; };
+export const clock = (sec, secs = true) => (!isFinite(sec) || Math.abs(sec) > 8e12 ? '—' : new Date(sec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined }));
+export const bytes = (b) => { if (b == null || b === '' || !isFinite(b)) return '—'; b = Number(b); const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < 4) { b /= 1024; i++; } return `${b.toFixed(i ? 1 : 0)} ${u[i]}`; };
 export const short = (s, n = 8) => (typeof s === 'string' ? s.slice(0, n) : '—');
 export const hex = (u8) => Array.from(u8 || [], (b) => b.toString(16).padStart(2, '0')).join('');
 
@@ -299,18 +325,12 @@ export function geo(lat1, lon1, lat2, lon2) {
   const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) - Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos(dLon);
   return { km, deg: (Math.atan2(y, x) / rad + 360) % 360 };
 }
-export const dist = (km) => (km == null ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
+export const dist = (km) => (km == null || !isFinite(km) ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
 export const compass = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8];
 
-// Link quality from SNR (LoRa SF9-ish thresholds), returns {label, tone, pct}.
-export function linkQuality(snr) {
-  if (snr == null || !isFinite(snr)) return { label: 'Unknown', tone: 'mute', pct: 0 };
-  const pct = Math.max(0, Math.min(1, (snr + 15) / 25));
-  if (snr >= 5) return { label: 'Excellent', tone: 'good', pct };
-  if (snr >= 0) return { label: 'Good', tone: 'good', pct };
-  if (snr >= -7) return { label: 'Fair', tone: 'warn', pct };
-  return { label: 'Weak', tone: 'bad', pct };
-}
+// Link quality from SNR, judged for the spreading factor in use (yours unless another is given).
+export const radio = { sf: 9 };
+export const linkQuality = (snr, sf = radio.sf) => signal(snr, sf);
 
 // Judged against this radio's own quietest reading, so boards with a receive
 // amplifier (Station G2/G3 and similar) that read higher are not called noisy.
@@ -319,8 +339,8 @@ export function noiseVerdict(dbm, baseline) {
   if (baseline == null || !isFinite(baseline)) return { label: 'Measuring', tone: 'mute', text: 'Building a baseline from this radio\'s own readings. Check back after a few hours.' };
   const d = dbm - baseline;
   if (d <= 3) return { label: 'Normal', tone: 'good', text: `Within ${Math.max(0, d).toFixed(1)} dB of this radio's usual quiet level this week (${baseline.toFixed(1)} dBm). Nothing unusual is adding noise.` };
-  if (d <= 8) return { label: 'Raised', tone: 'warn', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Something nearby is adding noise; weak nodes may be missed. Worth watching, and the Filter Advisor can help decide on a filter.` };
-  return { label: 'Noisy', tone: 'bad', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Strong nearby noise is hiding weak signals. Look for nearby transmitters or a noisy power supply; an RF filter is likely to help.` };
+  if (d <= 8) return { label: 'Raised', tone: 'warn', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Something nearby is adding noise; weak nodes may be missed. Worth watching.` };
+  return { label: 'Noisy', tone: 'bad', text: `${d.toFixed(1)} dB above this radio's usual quiet level (${baseline.toFixed(1)} dBm). Strong nearby noise is hiding weak signals. Look for a noisy power supply, charger or light, or a strong transmitter nearby. A filter only helps with a transmitter on another frequency.` };
 }
 
 // Path field may be null, an array, or a hex string. Return array of hop hashes.

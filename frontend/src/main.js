@@ -1,13 +1,17 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops } from './core.js';
+import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, minutes, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops, place } from './core.js';
+import { snrLimit, GOOD_DB, FAIR_DB, dropInfo, whereWent, pathStory, HELP, CHECKED } from './facts.js';
 import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
 import { dopplerMap } from './map.js';
 import { networkView } from './network.js';
-import { mt, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
+import { reachView, openInReach } from './reach.js';
+import { insightsView } from './insights.js';
+import { airtimeMs } from './insightlib.js';
+import { mt, mtSf, meshtasticView, mtChatView, mtMapNodes } from './mt.js';
 
 const C = { c1: '#5fe1ff', c2: '#3cf5c4', c3: '#9b8cff', warn: '#ffb84d', bad: '#ff5d73', good: '#3ee08f' };
-const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['settings', 'Settings']];
+const NAV = [['deck', 'Command Deck'], ['live', 'Live Traffic'], ['nodes', 'Scope & Nodes'], ['reach', 'Reach'], ['insights', 'Insights'], ['meshtastic', 'Meshtastic'], ['network', 'Network'], ['chat', 'Chat'], ['alerts', 'Alerts'], ['system', 'System'], ['help', 'Help'], ['settings', 'Settings']];
 const state = { stats: null, hw: null, metrics: {}, noise: {}, pstats: {}, routes: {}, err: '', loadedAt: 0 };
 
 // ---------- data ----------
@@ -18,7 +22,9 @@ async function loadCore() {
     if (v.length >= 20) { state.noiseBase = v[Math.floor(v.length * 0.1)]; state.noiseAt = Date.now(); }
   }
   if (stats.status === 'rejected' && stats.reason instanceof AuthError) throw stats.reason;
-  if (stats.status === 'fulfilled') state.stats = stats.value;
+  state.down = stats.status === 'rejected' ? stats.reason?.message || 'No answer.' : ''; showDown();
+  if (stats.status === 'fulfilled') { state.stats = stats.value; const r = state.stats?.config?.repeater; if (r) [r.latitude, r.longitude] = place(r.latitude, r.longitude) || [null, null]; radio.sf = Number(state.stats?.config?.radio?.spreading_factor) || 9; }
+  if (Date.now() - (state.linksAt || 0) > 300e3) { state.linksAt = Date.now(); api('/api/neighbor_links?active_within_seconds=86400&limit=500').then((r) => { state.links = Array.isArray(r?.links) ? r.links : null; }).catch(() => {}); }
   if (hw.status === 'fulfilled') state.hw = hw.value;
   state.loadedAt = Date.now();
 }
@@ -31,23 +37,30 @@ async function cached(key, fn, ttl = 30000) {
   if (age < ttl * 10) { load().catch(() => {}); return c.v; }   // draw now from the last data; fresh data is ready for the next refresh
   return load();
 }
-const metrics = (hours) => cached(`m${hours}`, () => api(`/api/metrics_graph_data?hours=${hours}`));
+// Counts come from the stored packets (see counts.js); openHop's series is used only for signal, where a minute with no packet reads 0.
+const metrics = (hours) => cached(`m${hours}`, async () => {
+  const [c, m] = await Promise.all([minutes.last(hours), api(`/api/metrics_graph_data?hours=${hours}&metrics=avg_snr,avg_rssi`).catch((e) => { if (e instanceof AuthError) throw e; return null; })]);
+  return { heard: c.n, sent: c.tx, series: [{ type: 'rx_count', data: c.rx }, { type: 'tx_count', data: c.sent }, { type: 'drop_count', data: c.rest }, ...(m?.series || []).map((s) => ({ ...s, data: s.data.map(([t, v]) => [t, v || null]) }))] };
+});
+const perMin = (v) => num(v, v && v < 10 ? 1 : 0);
+const airOf = (p) => p.airtime_ms ?? (p.length ? airtimeMs(p.length, state.stats?.config?.radio) : null);   // stored packets come without it
 const noiseHist = (hours) => cached(`n${hours}`, () => api(`/api/noise_floor_history?hours=${hours}`));
 const noiseStats = (hours) => cached(`ns${hours}`, () => api(`/api/noise_floor_stats?hours=${hours}`));
 const pktStats = (hours) => cached(`p${hours}`, () => api(`/api/packet_stats?hours=${hours}`));
-const routeStats = (hours) => cached(`r${hours}`, () => api(`/api/route_stats?hours=${hours}`));
 const series = (m, type) => m?.series?.find((s) => s.type === type)?.data || [];
 
 // MeshCore's "neighbours" are the repeaters a node hears directly (zero hops), as its `neighbors` command lists them.
 // openHop's table holds every node whose advert it has heard, from any distance, so that total is "nodes known".
+const real = (x) => (typeof x === 'number' && isFinite(x) ? x : null);
 const direct = (nb) => nb.filter((n) => n.zero && n.repeater);
 function neighbours() {
   const st = state.stats, me = st?.config?.repeater;
-  const lat0 = me?.latitude, lon0 = me?.longitude, haveMe = lat0 && lon0;
+  const home = place(me?.latitude, me?.longitude);
+  // openHop keeps a node marked as heard directly for good, so also look for packets it passed straight to this repeater lately
+  const lately = (state.links || []).filter((l) => l?.active && /^[0-9a-f]{2,8}$/i.test(l.peer_hash || '')).map((l) => l.peer_hash.toLowerCase());
   return Object.entries(st?.neighbors || {}).map(([pk, n]) => {
-    const valid = n.latitude && n.longitude && Math.abs(n.latitude) <= 85 && Math.abs(n.longitude) <= 180;
-    const g = haveMe && valid ? geo(lat0, lon0, n.latitude, n.longitude) : null;
-    return { pk, name: String(n.node_name || pk.slice(0, 8)).slice(0, 40), type: String(n.contact_type || (n.is_repeater ? 'Repeater' : 'Node')), repeater: !!n.is_repeater, snr: n.snr, rssi: n.rssi, last: n.last_seen, first: n.first_seen, adverts: n.advert_count, zero: !!n.zero_hop, lat: n.latitude, lon: n.longitude, km: g?.km ?? null, deg: g?.deg ?? null };
+    const at = place(n.latitude, n.longitude), g = home && at ? geo(...home, ...at) : null;
+    return { pk, name: String(n.node_name || pk.slice(0, 8)).slice(0, 40), type: String(n.contact_type || (n.is_repeater ? 'Repeater' : 'Node')), repeater: !!n.is_repeater, snr: real(n.snr), rssi: real(n.rssi), last: real(n.last_seen), first: real(n.first_seen), adverts: real(n.advert_count), zero: !!n.zero_hop, lately: !!n.zero_hop && lately.some((c) => pk.toLowerCase().startsWith(c)), lat: at?.[0] ?? null, lon: at?.[1] ?? null, km: g?.km ?? null, deg: g?.deg ?? null };
   });
 }
 
@@ -167,23 +180,25 @@ const W = {
           h('span', { class: 'chip', text: `Up ${dur(st?.uptime_seconds)}` }),
           rep.max_flood_hops ? h('span', { class: 'chip', text: `Max ${rep.max_flood_hops} hops` }) : null),
         h('div', { class: 'hero-stats' },
-          stat('Heard', num(st?.rx_count)), stat('Forwarded', num(st?.forwarded_count)), stat('Direct neighbours', num(direct(nb).length)), stat('Nodes known', num(nb.length))),
-        h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), ` RF is ${nv.label.toLowerCase()} at ${num(st?.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
+          stat('Heard since start', num(st?.rx_count)), stat('Passed on since start', num(st?.forwarded_count)), stat('Direct neighbours', num(direct(nb).length)), stat('Nodes known', num(nb.length))),
+        h('p', { class: 'hero-note' }, h('i', { class: `dot t-${nv.tone}` }), st?.noise_floor_dbm == null ? ' No noise reading yet. ' : ` RF is ${nv.label.toLowerCase()} at ${num(st.noise_floor_dbm, 1)} dBm. `, h('button', { class: 'linkish', type: 'button', onclick: noiseDrawer, text: 'Why it matters' }))),
       h('button', { class: 'hero-r', type: 'button', onclick: () => go('nodes'), 'aria-label': 'Open the scope' }, radar(nb.map((n) => ({ ...n })), { size: 300, sweep: prefs.get('motion') }), h('span', { class: 'hero-r-l', text: 'Open scope' }))));
   } },
-  heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(st?.rx_per_hour), sparkVals: sv(m1, 'rx_count'), sub: 'Packets this repeater received', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet the radio decoded, including ones it chose not to repeat.') })) },
-  fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(st?.forwarded_per_hour), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets passed on to the mesh', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. High numbers with a low drop rate mean it is carrying real traffic.') })) },
-  drops: { title: 'Drop rate', desc: 'Share of packets not repeated.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => { const d = st ? (st.dropped_count / Math.max(1, st.rx_count)) * 100 : null; return tile({ label: 'Drop rate', value: num(d, 1), unit: '%', tone: d > 40 ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: `${num(st?.dropped_count)} dropped of ${num(st?.rx_count)}`, onClick: () => metricDrawer('Dropped per minute', 'drop_count', C.bad, 'Drops are usually healthy: duplicates already sent, packets past the hop limit, or ones that score too low. A sudden jump is worth a look.') }); }) },
-  signal: { title: 'Signal', desc: 'Average SNR and RSSI, last hour.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Average signal-to-noise of packets heard. LoRa decodes below 0 dB; above +5 dB is a strong link.', ' dB') })) },
-  neigh: { title: 'Direct neighbours', desc: 'Repeaters your repeater hears directly, and how many nodes it knows in all.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb }) => tile({ label: 'Direct neighbours', value: num(direct(nb).length), tone: 'c1', sub: `${num(nb.length)} nodes known · ${nb.filter((n) => n.repeater).length} repeaters`, onClick: () => go('nodes') })) },
+  heard: { title: 'Heard per hour', desc: 'Packets your repeater received.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Heard / hour', value: num(m1?.heard), sparkVals: sv(m1, 'rx_count'), sub: 'Packets in the last 60 minutes', onClick: () => metricDrawer('Heard per minute', 'rx_count', C.c1, 'Every packet your repeater handled, copies and ones it chose not to repeat included. Counted from the packets openHop stored.') })) },
+  fwd: { title: 'Forwarded per hour', desc: 'Packets your repeater passed on.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, m1 }) => tile({ label: 'Forwarded / hour', value: num(m1?.sent), tone: 'c2', sparkVals: sv(m1, 'tx_count'), sub: 'Packets sent in the last 60 minutes', onClick: () => metricDrawer('Sent per minute', 'tx_count', C.c2, 'Packets this repeater transmitted. That includes the few it makes itself, like its own adverts.') })) },
+  drops: { title: 'Not passed on', desc: 'Share of packets your repeater could have passed on and didn\'t. Copies and packets on other routes are left out.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1, p24 }) => {
+    const { yours: total, lost, look } = whereWent(p24);
+    return tile({ label: 'Not passed on', value: total ? num((lost / total) * 100, 1) : '—', unit: '%', tone: look ? 'warn' : 'c3', sparkVals: sv(m1, 'drop_count'), sub: look || (p24 && !total ? 'Nothing to pass on yet, 24h' : p24 ? `${num(lost)} of ${num(total)} that were yours to pass on, 24h` : '24 hours'), onClick: () => metricDrawer('Not passed on, per minute', 'drop_count', C.bad, 'Everything not passed on, copies included. Most drops are copies of packets already sent, which is healthy. "Where packets went" on the deck shows the reasons.') }); }) },
+  signal: { title: 'Signal', desc: 'Average SNR and RSSI over the last hour, from about one reading a minute.', sizes: ['s', 'm'], size: 's', render: tileW(({ m1 }) => tile({ label: 'Signal', value: num(avgOf(sv(m1, 'avg_snr')), 1), unit: 'dB SNR', tone: m1 ? linkQuality(avgOf(sv(m1, 'avg_snr'))).tone : 'good', sparkVals: sv(m1, 'avg_snr').filter((x) => x), sub: `RSSI ${num(avgOf(sv(m1, 'avg_rssi')), 0)} dBm · last hour`, onClick: () => metricDrawer('Average SNR', 'avg_snr', C.good, 'Signal-to-noise of packets heard, about one reading a minute. LoRa reads signals below 0 dB. How far below depends on your spreading factor: see Help.', ' dB') })) },
+  neigh: { title: 'Direct neighbours', desc: 'Repeaters your repeater has heard directly, how many passed it packets in the last day, and how many nodes it knows in all.', sizes: ['s', 'm'], size: 's', render: tileW(({ nb }) => tile({ label: 'Direct neighbours', value: num(direct(nb).length), tone: 'c1', sub: `${state.links ? `${num(direct(nb).filter((n) => n.lately).length)} passed you packets in the last day · ` : ''}${num(nb.length)} nodes known`, onClick: () => go('nodes') })) },
   noise: { title: 'Noise floor', desc: 'Background RF right now.', sizes: ['s', 'm'], size: 's', render: tileW(({ st, nv }) => tile({ label: 'Noise floor', value: num(st?.noise_floor_dbm, 1), unit: 'dBm', tone: nv.tone === 'good' ? 'c3' : nv.tone, sub: nv.label, onClick: noiseDrawer })) },
   traffic: { title: 'Traffic chart', desc: 'Packets over time: stacked area, lines or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'full', render: (el) => {
     const st = styled('traffic', [['area', 'Stacked'], ['lines', 'Lines'], ['heat', 'Week heatmap']], (s) => s === 'heat'
       ? loader(async () => heatmap(series(await metrics(168), 'rx_count'), { label: 'Received per minute', fmt: (v) => num(v, 1) }))
       : ranged(async (hrs) => { const m = await metrics(hrs); return s === 'area'
-        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.c3, points: series(m, 'drop_count') }], { fmt: (v) => num(v), stack: true }),
-          h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Dropped (stacked on top: together they are all received)'))))
-        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Dropped', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: (v) => num(v) }); }, undefined, 6, 'traffic'));
+        ? h('div', null, timeChart([{ name: 'Sent', color: C.c1, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.c3, points: series(m, 'drop_count') }], { fmt: perMin, stack: true }),
+          h('div', { class: 'chart' }, h('div', { class: 'lg' }, h('span', null, h('i', { class: 'sw bg-c1' }), 'Sent'), h('span', null, h('i', { class: 'sw bg-c3' }), 'Not passed on (stacked on top: together they are everything heard)'))))
+        : timeChart([{ name: 'Received', color: C.c1, points: series(m, 'rx_count') }, { name: 'Sent', color: C.c2, points: series(m, 'tx_count') }, { name: 'Not passed on', color: C.bad, points: series(m, 'drop_count'), fill: false }], { fmt: perMin }); }, undefined, 6, 'traffic'));
     el.append(styledCard('Traffic', 'Packets per minute', st)); } },
   noisechart: { title: 'Noise floor chart', desc: 'Noise floor over time, as a line or a week heatmap.', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { nv }) => {
     const pts = (d) => (d?.history || []).map((p) => [p.timestamp, p.noise_floor_dbm]);
@@ -196,11 +211,9 @@ const W = {
     pktStats(24).then((p) => { c.lastChild.replaceWith(bars((p?.packet_types || []).sort((a, b) => b.count - a.count).map((t) => ({ label: typeName(t.type), value: t.count, tone: PAYLOAD_KEY[t.type] || 'c1', onClick: () => { liveFilter.type = t.type; go('live'); } })))); }).catch(() => c.lastChild.replaceWith(h('div', { class: 'empty', text: 'Not available' }))); } },
   why: { title: 'Where packets went', desc: 'Forwarded or dropped, and why, 24 hours: a flow or bars.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => {
     const st = styled('why', [['flow', 'Flow'], ['bars', 'Bars']], (s) => loader(async () => {
-      const p = await pktStats(24), dr = (p?.drop_reasons || []).filter((d) => d.count > 0).sort((a, b) => b.count - a.count);
-      const reasons = dr.map((d) => ({ label: dropLabel(d.reason), value: d.count, onClick: () => dropDrawer(d.reason, d.count) }));
-      if (s === 'bars') return reasons.length ? bars(reasons.map((r) => ({ ...r, tone: 'bad' }))) : h('div', { class: 'empty', text: 'Nothing dropped in the last 24 hours' });
-      const total = (p?.packet_types || []).reduce((a, t) => a + (t.count || 0), 0), dropped = reasons.reduce((a, r) => a + r.value, 0);
-      return sankey({ total, forwarded: Math.max(0, total - dropped), reasons });
+      const w = whereWent(await pktStats(24)), reasons = w.reasons.map((d) => ({ label: d.label, value: d.count, onClick: () => dropDrawer(d) }));
+      if (s === 'bars') return reasons.length ? bars(reasons.map((r) => ({ ...r, tone: 'bad' }))) : h('div', { class: 'empty', text: 'Everything was passed on in the last 24 hours' });
+      return sankey({ total: 0, forwarded: w.sent, reasons });
     }));
     el.append(styledCard('Where packets went · 24h', null, st)); } },
   pi: { title: 'Pi health', desc: 'CPU, memory and temperature of the Pi.', sizes: ['m', 'l', 'xl'], size: 'l', render: (el) => { const hw = state.hw; const c = card('Pi health', h('span', { class: 'tile-go' }, icon('arrow', 14)),
@@ -236,7 +249,7 @@ const W = {
   } },
   map: { live: true, title: 'Mini map', desc: 'The Doppler map of the nodes your repeater has heard (and Meshtastic nodes).', sizes: ['l', 'xl', 'full'], size: 'l', render: (el, { st, nb }) => {
     const rep = st?.config?.repeater || {};
-    if (!rep.latitude || !rep.longitude) { el.append(card('Map', null, h('div', { class: 'empty', text: 'Set your repeater location in openHop to see the map.' }))); return null; }
+    if (rep.latitude == null) { el.append(card('Map', null, h('div', { class: 'empty', text: 'Set your repeater location in openHop to see the map.' }))); return null; }
     const mp = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: st?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) });
     el.append(card('Map', h('button', { class: 'linkish', type: 'button', onclick: () => go('nodes'), text: 'Open full map' }), h('div', { class: 'mini-map' }, mp))); return () => mp.destroy?.();
   } },
@@ -244,7 +257,7 @@ const W = {
     const sn = service.st.snap, list = sn?.alerts || [];
     el.append(card(`Alerts · ${list.length}`, h('button', { class: 'linkish', type: 'button', onclick: () => go('alerts'), text: 'Alerts desk' }),
       list.length ? h('div', { class: 'mini-list' }, list.slice(0, 4).map((a) => h('button', { class: 'mini-row', type: 'button', onclick: () => alertDrawer(a) }, h('span', { class: 'tag', text: a.source }), h('b', { text: a.title }), h('small', { class: 'dim', text: (a.area || '').slice(0, 40) }))))
-        : h('div', { class: 'empty', text: sn ? 'All clear for your area.' : 'Waiting for the service…' })));
+        : h('div', { class: 'empty', text: allClear(sn) })));
   } },
   network: { title: 'Hoptics Network', desc: "What your region's observers hear.", sizes: ['m', 'l', 'xl'], size: 'm', render: (el) => {
     const n = service.st.snap?.network, on = n && n.settings?.net_source !== 'off';
@@ -269,12 +282,12 @@ const W = {
   mtnodes: { title: 'Meshtastic nodes', desc: 'Meshtastic nodes heard most recently.', sizes: ['m', 'l', 'xl'], size: 'm', render: (el) => {
     const m = mt.snap(), list = (m?.nodes || []).filter((n) => n.n !== m?.my?.num).sort((a, b) => (b.last || 0) - (a.last || 0)).slice(0, 7);
     el.append(card('Meshtastic nodes', h('button', { class: 'linkish', type: 'button', onclick: () => go('meshtastic'), text: 'All nodes' }),
-      list.length ? h('div', { class: 'mini-list' }, list.map((n) => h('div', { class: 'mini-row' }, h('i', { class: `dot t-${linkQuality(n.snr).tone}` }), h('b', { text: n.long || n.short || n.id }), h('span', { class: 'mono dim', text: n.snr != null ? `${num(n.snr, 1)} dB` : '' }), h('span', { class: 'dim', text: ago(n.last) }))))
+      list.length ? h('div', { class: 'mini-list' }, list.map((n) => h('div', { class: 'mini-row' }, h('i', { class: `dot t-${linkQuality(n.snr, mtSf()).tone}` }), h('b', { text: n.long || n.short || n.id }), h('span', { class: 'mono dim', text: n.snr != null ? `${num(n.snr, 1)} dB` : '' }), h('span', { class: 'dim', text: ago(n.last) }))))
         : h('div', { class: 'empty', text: m && m.state === 'live' ? 'No other nodes yet.' : 'Meshtastic is not connected.' })));
     return service.quick(true);
   } },
   mtchat: { title: 'Meshtastic chat', desc: 'Read and send on Meshtastic right from the deck.', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return mtChatView(box, { drawer, compact: true }); } },
-  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true }); } },
+  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true, onFollow: followIt }); } },
 };
 const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['why', 'l'], ['mix', 'l'], ['nbrs', 'full'], ['noisechart', 'l'], ['pi', 'l']];
 const sv = (m, t) => series(m, t).map((p) => p[1]);
@@ -304,7 +317,7 @@ function setLayout(l) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)
 
 views.deck = (root) => {
   const st = state.stats;
-  const ctx = { st, nb: neighbours(), nv: noiseVerdict(st?.noise_floor_dbm, state.noiseBase), m1: null };
+  const ctx = { st, nb: neighbours(), nv: noiseVerdict(st?.noise_floor_dbm, state.noiseBase), m1: null, p24: null };
   const cleanups = new Map();      // widget id -> its cleanup
   const grid = h('div', { class: `deck${deckEditing ? ' editing' : ''}` });
   const bar = h('div', { class: 'deck-bar' });
@@ -386,12 +399,15 @@ views.deck = (root) => {
     paintBar();
   }
   metrics(1).then((m) => { ctx.m1 = m; refresh(['heard', 'fwd', 'drops', 'signal', 'neigh']); }).catch(() => {});
+  const loadP24 = () => pktStats(24).then((p) => { ctx.p24 = p; refresh(['drops']); }).catch(() => {});
+  loadP24();
   paint();
   const settleT = setTimeout(() => { settled = true; grid.classList.add('settled'); }, 1500);
   let lastSvc = 0;
   const unSvc = service.on('change', () => { if (Date.now() - lastSvc < 10000) return; lastSvc = Date.now(); refresh(['mtnode', 'mtnodes', 'alerts', 'network']); });
   deckRefresh = () => {                      // called by the shell when repeater stats refresh
     Object.assign(ctx, { st: state.stats, nb: neighbours(), nv: noiseVerdict(state.stats?.noise_floor_dbm, state.noiseBase) });
+    loadP24();
     metrics(1).then((m) => { ctx.m1 = m; refresh(); }).catch(() => refresh());
   };
   return () => { clearTimeout(settleT); unSvc(); deckRefresh = null; dropAll(); };
@@ -411,6 +427,9 @@ function checkRestart(snap) {
   restartNote.hidden = !stale;
   if (stale) clear(restartNote).append(icon('bell', 16), h('span', null, `Scope ${UI_VERSION} is installed, but its service is still running ${running}. Restart Hoptics Scope on openHop's `, h('a', { href: '/plugins', text: 'Plugins page' }), ' to finish the update.'));
 }
+// openHop not answering: say so, and never let a missing answer look like "none" or "not set up"
+const downNote = h('div', { class: 'restart-note', role: 'status', hidden: true });
+function showDown() { downNote.hidden = !state.down || !state.stats; if (state.down) clear(downNote).append(icon('bell', 16), h('span', { text: `openHop isn't answering, so some of this may be out of date. Scope keeps trying. (${state.down})` })); }
 let toastT = 0;
 function toast(t) { toastEl.textContent = t; toastEl.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { toastEl.hidden = true; }, 3500); }
 const avgOf = (a) => { const v = a.filter((x) => x != null && x !== 0 && isFinite(x)); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
@@ -440,19 +459,9 @@ function noiseDrawer() {
     h('p', { class: 'fine', text: 'The noise floor is the background RF the radio hears when nobody is transmitting. Every dB it rises costs you range on weak signals.' })), { wide: true });
 }
 
-const DROP = { duplicate: 'Already sent (duplicate)', hop_limit: 'Past the hop limit', score: 'Signal score too low', policy: 'Blocked by policy', rate_limit: 'Advert rate limit', loop: 'Loop detected' };
-const dropLabel = (r) => { const k = Object.keys(DROP).find((k) => String(r).toLowerCase().includes(k)); return k ? DROP[k] : String(r).replace(/_/g, ' ').slice(0, 40); };
-function dropDrawer(reason, count) {
-  const tips = {
-    duplicate: 'Normal. Several repeaters carry the same packet; yours ignores copies it already sent. This saves airtime.',
-    hop: 'The packet already travelled the maximum number of hops your repeater allows. Raising the limit carries traffic farther but uses more airtime.',
-    score: 'The packet arrived too weak for your score threshold, so a better-placed repeater is expected to carry it.',
-    policy: 'Your openHop policy rules filtered it. Review them in the dashboard if this is unexpected.',
-    rate: 'A node is advertising too often; openHop throttled it to protect airtime.',
-    loop: 'The packet path already contained this repeater, so it was not sent again.',
-  };
-  const k = Object.keys(tips).find((x) => String(reason).toLowerCase().includes(x));
-  drawer(dropLabel(reason), h('div', null, h('div', { class: 'verdict t-c1' }, h('b', { text: `${num(count)} packets in 24h` }), h('p', { text: tips[k] || 'openHop chose not to forward these packets.' })),
+const dropLabel = (r) => dropInfo(r).label;
+function dropDrawer(d) {
+  drawer(d.label, h('div', null, h('div', { class: `verdict t-${d.ok ? 'c1' : 'warn'}` }, h('b', { text: `${num(d.count)} packets in 24h` }), h('p', { text: d.text })),
     h('button', { class: 'btn', type: 'button', onclick: () => { liveFilter.status = 'dropped'; closeDrawer(); go('live'); } }, 'Show dropped packets live')));
 }
 
@@ -487,34 +496,38 @@ views.live = (root) => {
       h('span', { class: 'mono', text: `${short(p.src_hash, 4)} → ${short(p.dst_hash, 4)}` }),
       h('span', { class: 'sig' }, h('span', { class: `sigbar t-${lq.tone}` }, h('i', { style: { width: `${lq.pct * 100}%` } })), h('span', { class: 'mono', text: `${num(p.snr, 1)} dB` })),
       h('span', { class: 'mono dim', text: `${num(p.rssi)} dBm` }),
-      h('span', { class: 'mono dim', text: `${num(p.airtime_ms)} ms` }),
+      h('span', { class: 'mono dim', text: `${num(airOf(p))} ms` }),
       h('span', null, p.transmitted ? h('span', { class: 'pill good sm', text: 'Forwarded' }) : p.is_duplicate ? h('span', { class: 'pill sm', text: 'Duplicate' }) : p.drop_reason ? h('span', { class: 'pill bad sm', text: dropLabel(p.drop_reason) }) : h('span', { class: 'pill sm', text: 'Heard' })));
   };
+  const plain = () => liveFilter.type == null && liveFilter.status === 'all' && !liveFilter.q;
+  const nothing = () => (feed.state.packets.length || !plain() ? h('div', { class: 'empty big', text: 'Nothing here matches yet. New packets show up by themselves.' })
+    : h('div', { class: 'empty big' }, h('p', { text: 'No packets heard yet. New ones show up by themselves.' }), h('p', { class: 'fine', text: 'Still empty after an hour with other nodes around? The radio settings may not match your local mesh.' }), h('button', { class: 'btn ghost sm', type: 'button', onclick: () => go('help'), text: 'Open Help' })));
   const headRow = h('div', { class: 'prow head', role: 'row' }, ['Time', 'Type', 'Route', 'From → To', 'SNR', 'RSSI', 'Airtime', 'Outcome'].map((t) => h('span', { text: t })));
   function draw() {
     const list = feed.state.packets.filter(match).slice(0, 250);
     count.textContent = `${list.length} shown · ${feed.state.packets.length} buffered`;
-    clear(table).append(headRow, ...(list.length ? list.map((p) => row(p)) : [h('div', { class: 'empty big', text: 'Waiting for packets that match…' })]));
+    clear(table).append(headRow, ...(list.length ? list.map((p) => row(p)) : [nothing()]));
   }
   paint(); draw();
-  const un1 = feed.on('packet', (p) => { if (liveFilter.paused || !match(p)) return; table.insertBefore(row(p, true), headRow.nextSibling); while (table.children.length > 251) table.lastChild.remove(); count.textContent = `${Math.min(250, table.children.length - 1)} shown · ${feed.state.packets.length} buffered`; });
+  const un1 = feed.on('packet', (p) => { if (liveFilter.paused || !match(p)) return; table.querySelector('.empty')?.remove(); table.insertBefore(row(p, true), headRow.nextSibling); while (table.children.length > 251) table.lastChild.remove(); count.textContent = `${Math.min(250, table.children.length - 1)} shown · ${feed.state.packets.length} buffered`; });
   const un2 = feed.on('seed', draw);
   return () => { un1(); un2(); };
 };
 
 function packetDrawer(p) {
   const lq = linkQuality(p.snr);
-  const path = hops(p.forwarded_path || p.original_path, p.path_hash_size);
+  const trip = pathStory(p, hops(p.original_path, p.path_hash_size)), path = trip.kind === 'trace' ? [] : hops(p.original_path, p.path_hash_size);
   const story = [
     `${typeName(p.type)} heard at ${clock(p.timestamp)} by ${routeName(p.route).toLowerCase()} routing.`,
     `Signal was ${lq.label.toLowerCase()}: ${num(p.snr, 1)} dB SNR, ${num(p.rssi)} dBm.`,
-    path.length ? `It had already crossed ${path.length} hop${path.length === 1 ? '' : 's'}.` : 'It arrived with no recorded path (first hop or direct).',
-    p.transmitted ? `This repeater passed it on after waiting ${num(p.tx_delay_ms)} ms, using ${num(p.airtime_ms)} ms of airtime.` : p.is_duplicate ? 'It was a copy of a packet already handled, so it was not sent again.' : p.drop_reason ? `It was not forwarded: ${dropLabel(p.drop_reason).toLowerCase()}.` : 'It was heard but not forwarded.',
+    trip.text,
+    p.transmitted ? `This repeater passed it on after waiting ${num(p.tx_delay_ms)} ms, using ${num(airOf(p))} ms of airtime.` : p.is_duplicate ? 'It was a copy of a packet already handled, so it was not sent again.' : p.drop_reason ? `It was not forwarded: ${dropLabel(p.drop_reason).toLowerCase()}.` : 'It was heard but not forwarded.',
   ];
   const raw = String(p.raw_packet || '').replace(/[^0-9a-f]/gi, '').slice(0, 1024);
   drawer('Packet', h('div', null,
     h('div', { class: `verdict t-${p.transmitted ? 'good' : p.drop_reason ? 'warn' : 'c1'}` }, h('b', { text: typeName(p.type) }), h('p', { text: story.join(' ') })),
-    path.length ? h('div', { class: 'sub' }, h('h4', { text: 'Path so far' }), h('div', { class: 'path' }, path.map((x, i) => [i ? h('span', { class: 'path-a', text: '›' }) : null, h('span', { class: 'chip mono', text: x })]), h('span', { class: 'path-a', text: '›' }), h('span', { class: 'chip c1', text: 'you' }))) : null,
+    path.length ? h('div', { class: 'sub' }, h('h4', { text: trip.kind === 'flood' ? 'Path so far' : 'Route still ahead' }), h('div', { class: 'path' }, path.map((x, i) => [i ? h('span', { class: 'path-a', text: '›' }) : null, h('span', { class: 'chip mono', text: x })]), trip.kind === 'flood' ? [h('span', { class: 'path-a', text: '›' }), h('span', { class: 'chip c1', text: 'you' })] : null)) : null,
+    p.packet_hash ? h('button', { class: 'btn', type: 'button', onclick: () => followIt(p.packet_hash) }, icon('reach', 16), 'See where it went') : null,
     h('dl', { class: 'kv' }, [['Hash', p.packet_hash], ['Source', p.src_hash], ['Destination', p.dst_hash], ['Route', routeName(p.route)], ['Payload', `${num(p.payload_length)} bytes`], ['Length', `${num(p.length)} bytes`], ['Score', num(p.score, 2)], ['Listen-before-talk', p.lbt_channel_busy ? `busy · ${p.lbt_attempts} tries` : `${num(p.lbt_attempts)} tries`], ['Path hash size', `${num(p.path_hash_size)} byte`]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: 'mono', text: v ?? '—' })])),
     raw ? h('div', { class: 'sub' }, h('h4', null, 'Raw packet ', h('button', { class: 'icon-btn sm', type: 'button', 'aria-label': 'Copy', onclick: () => navigator.clipboard?.writeText(raw) }, icon('copy', 14))), h('pre', { class: 'hexdump', text: raw.match(/.{1,32}/g).join('\n') })) : null));
 }
@@ -528,10 +541,10 @@ views.nodes = (root) => {
   let mapEl = null;
   const scope = h('section', { class: 'card glass scope-card' },
     h('header', { class: 'card-h' }, h('h3', { text: 'Doppler map' }), h('span', { class: 'muted', text: `${withLoc.length} of ${nb.length} nodes placed · scroll or pinch to zoom, drag to move` })),
-    rep.latitude && rep.longitude
+    rep.latitude != null
       ? (mapEl = dopplerMap({ me: { lat: rep.latitude, lon: rep.longitude }, nodes: [...nb, ...(prefs.get('mtOnMap') !== false ? mtMapNodes(mt.snap()) : [])], radio: state.stats?.config?.radio, onNode: (n) => (n.mt ? go('meshtastic') : nodeDrawer(n)) }))
       : h('div', { class: 'empty big', text: 'Set your repeater location in openHop to see the map.' }),
-    h('div', { class: 'legend row' }, legend('good', 'SNR ≥ 0 dB'), legend('warn', '−7 to 0 dB'), legend('bad', 'below −7 dB'), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'), mtMapNodes(mt.snap()).length ? h('div', { class: 'lg' }, h('i', { class: 'tri' }), 'Meshtastic') : null,
+    h('div', { class: 'legend row' }, legend('good', `SNR ${dbs(snrLimit(radio.sf) + GOOD_DB)} dB and up`), legend('warn', `${dbs(snrLimit(radio.sf) + FAIR_DB)} to ${dbs(snrLimit(radio.sf) + GOOD_DB)} dB`), legend('bad', `below ${dbs(snrLimit(radio.sf) + FAIR_DB)} dB (SF${radio.sf})`), h('div', { class: 'lg' }, h('i', { class: 'halo' }), 'heard directly'), h('div', { class: 'lg' }, h('i', { class: 'diamond' }), 'repeater'), h('div', { class: 'lg' }, h('i', { class: 'wv sent' }), 'picked up from you'), h('div', { class: 'lg' }, h('i', { class: 'dots' }), 'likely route'), netOn() ? h('div', { class: 'lg' }, h('i', { class: 'wv net' }), 'seen by other observers') : null, mtMapNodes(mt.snap()).length ? h('div', { class: 'lg' }, h('i', { class: 'tri' }), 'Meshtastic') : null,
       prefs.get('tiles') ? null : h('button', { class: 'linkish', type: 'button', onclick: () => go('settings'), text: 'Turn on street map' })));
   const list = h('section', { class: 'card glass' });
   const cols = [['name', 'Name'], ['type', 'Type'], ['snr', 'SNR'], ['rssi', 'RSSI'], ['km', 'Distance'], ['deg', 'Bearing'], ['last', 'Last heard'], ['adverts', 'Adverts']];
@@ -549,12 +562,15 @@ views.nodes = (root) => {
           h('span', { class: 'nname' }, h('i', { class: `dot t-${lq.tone}` }), h('b', { text: n.name }), n.zero ? h('span', { class: 'pill c1 sm', text: 'direct' }) : null),
           h('span', { class: 'dim', text: n.type }), h('span', { class: 'mono', text: `${num(n.snr, 1)} dB` }), h('span', { class: 'mono dim', text: `${num(n.rssi)} dBm` }),
           h('span', { class: 'mono', text: dist(n.km) }), h('span', { class: 'mono dim', text: n.deg == null ? '—' : `${Math.round(n.deg)}° ${compass(n.deg)}` }),
-          h('span', { class: 'dim', text: ago(n.last) }), h('span', { class: 'mono dim', text: num(n.adverts) })); })));
+          h('span', { class: 'dim', text: ago(n.last) }), h('span', { class: 'mono dim', text: num(n.adverts) })); }),
+        rows.length ? null : h('div', { class: 'empty', text: nb.length ? 'No node matches that.' : 'No nodes yet. A node shows up here once your repeater hears its advert, which can take a day or two on a quiet mesh.' })));
     if (had) search.focus();
   }
   root.append(h('div', { class: 'nodes-grid' }, scope, list)); draw();
   return () => mapEl?.destroy?.();
 };
+const netOn = () => prefs.get('netOnMap') !== false && !['off', undefined].includes(service.st.snap?.network?.settings?.net_source);
+const dbs = (v) => String(v).replace('-', '−');
 const legend = (t, l) => h('div', { class: 'lg' }, h('i', { class: `dot t-${t}` }), l);
 
 function nodeDrawer(n) {
@@ -562,8 +578,8 @@ function nodeDrawer(n) {
   const contact = chat.s.contacts.find((c) => c.pk === n.pk);
   drawer(n.name, h('div', null,
     h('div', { class: 'node-hero' }, ring(lq.pct, { label: `${num(n.snr, 1)}`, sub: 'dB SNR', tone: lq.tone, size: 120 }),
-      h('div', null, h('div', { class: `verdict t-${lq.tone}` }, h('b', { text: `${lq.label} link` }), h('p', { text: n.snr == null ? 'No signal reading yet.' : n.snr >= 0 ? 'Comfortably above the LoRa decode limit. Messages through this node should be reliable.' : n.snr >= -7 ? 'Workable, but rain, foliage or new noise could make it drop out. A better antenna or height helps.' : 'Near the decode limit. Expect missed packets; this link is fragile.' })))),
-    h('dl', { class: 'kv' }, [['Type', n.type], ['Distance', n.km != null ? `${dist(n.km)} ${compass(n.deg)} (${Math.round(n.deg)}°)` : 'No location advertised'], ['RSSI', `${num(n.rssi)} dBm`], ['Heard directly', n.zero ? 'Yes, zero hops' : 'No, via other repeaters'], ['First heard', n.first ? new Date(n.first * 1000).toLocaleString() : '—'], ['Last heard', ago(n.last)], ['Adverts', num(n.adverts)], ['Location', n.lat ? `${n.lat.toFixed(4)}, ${n.lon.toFixed(4)}` : '—'], ['Public key', n.pk]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: k === 'Public key' ? 'mono wrap' : '', text: v })])),
+      h('div', null, h('div', { class: `verdict t-${lq.tone}` }, h('b', { text: `${lq.label} link` }), h('p', { text: n.snr == null ? 'Heard only through other repeaters, so there is no signal reading for it.' : `${lq.spare > 0 ? `${num(lq.spare)} dB above` : 'Right at'} the weakest signal SF${radio.sf} can read. ${{ good: 'That is a healthy margin on your side. How well it hears you can differ.', warn: 'It works, but rain, leaves or new noise could cut it. More height or a better antenna helps.', bad: 'Expect missed packets.' }[lq.tone]}` })))),
+    h('dl', { class: 'kv' }, [['Type', n.type], ['Distance', n.km != null ? `${dist(n.km)} ${compass(n.deg)} (${Math.round(n.deg)}°)` : 'No location advertised'], ['RSSI', `${num(n.rssi)} dBm`], ['Heard directly', n.zero ? (n.lately ? 'Yes, in the last day' : 'Yes, at some point') : 'No, via other repeaters'], ['First heard', n.first > 0 && n.first < 8e12 ? new Date(n.first * 1000).toLocaleString() : '—'], ['Last heard', ago(n.last)], ['Adverts', num(n.adverts)], ['Location', n.lat ? `${n.lat.toFixed(4)}, ${n.lon.toFixed(4)}` : '—'], ['Public key', n.pk]].map(([k, v]) => [h('dt', { text: k }), h('dd', { class: k === 'Public key' ? 'mono wrap' : '', text: v })])),
     h('div', { class: 'row gap' },
       contact ? h('button', { class: 'btn primary', type: 'button', onclick: () => { chat.open(chat.key.dm(contact.pk)); closeDrawer(); go('chat'); } }, icon('chat'), 'Message') : null,
       h('button', { class: 'btn', type: 'button', onclick: () => { liveFilter.q = n.pk.slice(0, 2); closeDrawer(); go('live'); } }, icon('live'), 'Show its packets'),
@@ -587,17 +603,21 @@ views.chat = (root) => {
     if (lay === 'both') {
       const a = h('div', { class: 'chatcol' }), b = h('div', { class: 'chatcol' });
       box.append(h('div', { class: 'chat-duo' }, a, b));
-      undo.push(chatView(a, { drawer, compact: true }), mtChatView(b, { drawer, compact: true }));
+      undo.push(chatView(a, { drawer, compact: true, onFollow: followIt }), mtChatView(b, { drawer, compact: true }));
     } else {
       const c = h('div');
       box.append(c);
-      undo.push(lay === 'meshcore' ? chatView(c, { drawer }) : mtChatView(c, { drawer }));
+      undo.push(lay === 'meshcore' ? chatView(c, { drawer, onFollow: followIt }) : mtChatView(c, { drawer }));
     }
   }
   paint();
   return () => undo.forEach((f) => f?.());
 };
 views.meshtastic = (root) => meshtasticView(root, { drawer, closeDrawer, home: () => state.stats?.config?.repeater, goChat: (which) => { prefs.set('chatLayout', prefs.get('chatLayout') === 'meshcore' ? 'meshtastic' : prefs.get('chatLayout') || 'both'); go('chat'); } });
+
+views.insights = (root) => insightsView(root, { stats: () => state.stats, neighbours });
+views.reach = (root) => reachView(root, { drawer, go, nodes: neighbours, stats: () => state.stats });
+const followIt = (hash) => { openInReach(hash); closeDrawer(); go('reach'); };
 
 // ---------- system ----------
 views.system = (root) => {
@@ -613,13 +633,21 @@ views.system = (root) => {
       h('dl', { class: 'kv cols' }, [['Kernel', hw.system?.kernel], ['System uptime', dur(hw.system?.uptime)], ['Load (1/5/15 min)', hw.cpu?.load_avg ? Object.values(hw.cpu.load_avg).map((x) => num(x, 2)).join(' · ') : '—'], ['Network sent', bytes(hw.network?.bytes_sent)], ['Network received', bytes(hw.network?.bytes_recv)], ['CPU clock', hw.cpu?.frequency ? `${num(hw.cpu.frequency)} MHz` : '—']].map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v ?? '—' })]))),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Companions' })), comps),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Scope security' }), icon('shield')),
-      h('ul', { class: 'checks' }, ['Its service on the Pi opens no network port', 'The page loads nothing from the internet unless you turn on the street map (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'MeshCore history is read from openHop and never copied; Meshtastic keeps its last 200 messages on the Pi'].map((t) => h('li', { text: t }))))));
+      h('ul', { class: 'checks' }, ['Its service on the Pi opens no network port', 'Channel and airtime counts come from openHop\'s packet records, opened read-only; the service can\'t read anything else in that database', 'The page loads nothing from the internet unless you turn on the street map (strict content policy)', 'Mesh names and messages are shown as plain text, never as code', 'Companion commands allow-listed: no key export, reboot or radio changes', 'MeshCore history is read from openHop and never copied; Meshtastic keeps its last 200 messages on the Pi'].map((t) => h('li', { text: t }))))));
   // openHop's is_running is never set for its companions (the bridge is never start()ed), so it can't show health.
   // Green means Scope's Chat is linked to that companion right now; offline_queue_size is the queue's capacity, not a count.
   const linked = (c) => chat.s.status === 'online' && chat.s.name === c.companion_name;
   api('/api/companion/').then((list) => {
     clear(comps).append(...(list || []).map((c) => h('div', { class: 'comp' }, h('i', { class: `dot t-${linked(c) ? 'good' : 'mute'}` }), h('div', null, h('b', { text: c.node_name || c.companion_name }), h('small', { text: `${c.companion_name} · ${num(c.contacts_count)} contacts · ${num(c.channels_count)} channels${linked(c) ? ' · linked in Chat' : ''}` })))));
   }).catch(() => clear(comps).append(h('div', { class: 'empty', text: 'Companion list unavailable' })));
+};
+
+// ---------- help: plain answers, from facts.js ----------
+views.help = (root) => {
+  const limits = () => h('p', { class: 'mono' }, [7, 8, 9, 10, 11, 12].map((sf) => h('span', { class: `chip${sf === radio.sf ? ' c1' : ''}`, text: `SF${sf} ${dbs(snrLimit(sf))} dB` })));
+  root.append(...HELP.map(([title, qs]) => h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: title })),
+    qs.map(([q, a]) => h('details', { class: 'faq' }, h('summary', { text: q }), a.map((t) => (t === 'LIMITS' ? limits() : h('p', { text: t }))))))),
+  h('p', { class: 'fine' }, h('span', null, `Checked against ${CHECKED}. For more, see the `, h('a', { class: 'linkish', href: 'https://docs.meshcore.io/faq/', target: '_blank', rel: 'noopener noreferrer', text: 'MeshCore FAQ' }), '. Your local group knows best which settings your area uses.')));
 };
 
 views.settings = (root) => {
@@ -635,11 +663,12 @@ views.settings = (root) => {
       opt('units', 'Distance', [['mi', 'Miles'], ['km', 'Kilometres']]),
       opt('temp', 'Temperature', [['C', '°C'], ['F', '°F']]),
       opt('tiles', 'Street map on the maps', [[false, 'Off (private)'], [true, 'On']], 'Loads map pictures from OpenStreetMap'),
+      opt('netOnMap', 'Other packets on the Scope map', [['all', 'Whole server'], ['near', 'My regions'], [false, 'Hide']], 'From your Hoptics Network source'),
       opt('mtOnMap', 'Meshtastic nodes on the Scope map', [[true, 'Show'], [false, 'Hide']])),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
       opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),
       opt('sound', 'Sound for new messages', [['off', 'Off'], ['dm', 'Direct only'], ['all', 'All messages']], 'A soft chime while Scope is open'),
-      opt('verify', 'Verified mark', [[true, 'On'], [false, 'Off']], 'Needs Hoptics Network on (e.g. SacMesh)'),
+      opt('verify', 'Verified mark', [[true, 'On'], [false, 'Off']], 'Needs Hoptics Network on'),
       opt('verifyN', 'Observers needed', [[1, '1'], [2, '2'], [3, '3'], [5, '5']], 'Your own boards don\'t count'),
       opt('refresh', 'Dashboard refresh', [[30, '30 s'], [15, '15 s'], [60, '60 s']])),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Dashboard' })),
@@ -660,6 +689,8 @@ async function loadAlerts() {
   alertsState.snap = service.st.snap; alertsState.err = service.st.err;
   return alertsState.snap;
 }
+// Only say what was really checked: weather alerts are US only, and a source can be down.
+const allClear = (sn) => (!sn ? 'Waiting for the service…' : sn.errors?.length ? "No alerts to show, but a source couldn't be checked." : sn.nws_covers === false ? 'No earthquakes listed nearby. Weather alerts here come from the US National Weather Service, which doesn\'t cover this spot: use your own weather service.' : 'No active alerts listed for your area.');
 let alertChans = null;
 async function loadAlertChannels() {
   try { const l = await api('/api/companion/channels'); alertChans = Array.isArray(l) ? l.map((c) => ({ idx: c.index, name: String(c.name || '') })).filter((c) => c.name) : []; }
@@ -701,13 +732,14 @@ views.alerts = (root) => {
     const f = (k, v, attrs = {}) => h('input', { class: 'search', name: k, value: v ?? '', ...attrs });
     const lat = f('lat', cfg.lat ?? rep.latitude, { inputmode: 'decimal', 'aria-label': 'Latitude' });
     const lon = f('lon', cfg.lon ?? rep.longitude, { inputmode: 'decimal', 'aria-label': 'Longitude' });
-    const rad = f('radius', Math.round((cfg.radius_km ?? 150) * 0.621371), { inputmode: 'numeric', 'aria-label': 'Radius in miles' });
+    const metric = prefs.get('units') === 'km', per = metric ? 1 : 0.621371;
+    const rad = f('radius', Math.round((cfg.radius_km ?? 150) * per), { inputmode: 'numeric', 'aria-label': `Radius in ${metric ? 'km' : 'miles'}` });
     const mag = f('mag', cfg.quake_min_mag ?? 3, { inputmode: 'decimal', 'aria-label': 'Minimum quake magnitude' });
     const chn = f('ch', cfg.channel ?? '#alert', { 'aria-label': 'Alert channel', maxlength: 32 });
     const msg = h('p', { class: 'fine' });
     const save = async () => {
       const n = (el, lo, hi) => { const v = parseFloat(el.value); return isFinite(v) && v >= lo && v <= hi ? v : null; };
-      const config = { lat: n(lat, -90, 90), lon: n(lon, -180, 180), radius_km: Math.round((n(rad, 5, 600) ?? 93) / 0.621371), quake_min_mag: n(mag, 1, 9) ?? 3, nws: true, usgs: true, poll_minutes: 5, channel: chn.value.trim().slice(0, 32) || '#alert' };
+      const config = { lat: n(lat, -90, 90), lon: n(lon, -180, 180), radius_km: Math.max(10, Math.min(1000, Math.round((n(rad, 5, 1000) ?? 150 * per) / per))), quake_min_mag: n(mag, 1, 9) ?? 3, nws: true, usgs: true, poll_minutes: 5, channel: chn.value.trim().slice(0, 32) || '#alert' };
       if (config.lat == null || config.lon == null) { msg.textContent = 'Enter a valid latitude and longitude.'; return; }
       msg.textContent = 'Saving…';
       try { await saveConfig(config); msg.textContent = 'Saved. The service restarts and checks for alerts within a minute.'; setTimeout(() => loadAlerts().then(draw), 20000); }
@@ -722,12 +754,12 @@ views.alerts = (root) => {
         list.length ? h('div', { class: 'alist' }, list.map((a) => h('div', { class: `acard t-${sevTone(a.severity)}` },
           h('button', { class: 'acard-main', type: 'button', onclick: () => alertDrawer(a) }, h('span', { class: 'tag', text: a.source }), h('b', { text: a.title }), h('small', { text: a.area || '' })),
           h('div', { class: 'row gap' }, sendAlertBtn(a), alertsState.seen.has(a.id) ? h('span', { class: 'muted', text: 'handled' }) : null))))
-          : h('div', { class: 'empty big', text: sn ? 'No active weather or earthquake alerts for your area. All clear.' : 'Waiting for the service…' })),
+          : h('div', { class: 'empty big', text: allClear(sn) })),
       h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Alert area' })),
-        h('div', { class: 'form' }, h('label', null, 'Latitude', lat), h('label', null, 'Longitude', lon), h('label', null, 'Quake radius (mi)', rad), h('label', null, 'Min quake magnitude', mag), h('label', null, 'Send to channel', chn)),
+        h('div', { class: 'form' }, h('label', null, 'Latitude', lat), h('label', null, 'Longitude', lon), h('label', null, `Quake radius (${metric ? 'km' : 'mi'})`, rad), h('label', null, 'Min quake magnitude', mag), h('label', null, 'Send to channel', chn)),
         h('div', { class: 'row gap' }, h('button', { class: 'btn', type: 'button', onclick: () => { lat.value = rep.latitude ?? ''; lon.value = rep.longitude ?? ''; }, text: 'Use repeater location' }), h('button', { class: 'btn primary', type: 'button', onclick: save, text: 'Save' })), msg),
       h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'How it works' }), icon('shield')),
-        h('ul', { class: 'checks' }, ['Weather alerts from the National Weather Service for your exact spot', 'Earthquakes from USGS within your radius, last 6 hours', 'Nothing is ever sent on its own: new alerts pop up ready, you press Send', 'Sending uses openHop directly, so your phone app keeps its chat link', 'The service opens no network port; only signed-in openHop users can see its data'].map((t) => h('li', { text: t }))))];
+        h('ul', { class: 'checks' }, ['Weather alerts from the US National Weather Service for your exact spot (United States only)', 'Earthquakes from USGS within your radius, last 6 hours. Outside the US, ones below about magnitude 4.5 are often not listed', 'Nothing is ever sent on its own: new alerts pop up ready, you press Send', 'Sending uses openHop directly, so your phone app keeps its chat link', 'The service opens no network port; only signed-in openHop users can see its data'].map((t) => h('li', { text: t }))))];
     // the minute refresh only touches the alert list, so the area form keeps whatever you're typing
     if (timed && body.children.length === secs.length) swap(body.children[0], secs[0]);
     else clear(body).append(...secs);
@@ -805,6 +837,11 @@ function render() {
   clear(main);
   const root = h('div', { class: `view v-${current}` });
   main.append(root);
+  if (!state.stats && !['help', 'settings'].includes(current)) {
+    const b = h('button', { class: 'btn primary', type: 'button', text: 'Try again', onclick: async () => { b.disabled = true; await retry(); b.disabled = false; } });
+    root.append(h('section', { class: 'card glass' }, h('div', { class: 'empty big' }, h('p', { text: "Scope can't reach openHop on your repeater yet. It keeps trying by itself." }), h('p', { class: 'fine', text: state.down || state.err || 'Waiting for an answer.' }), b)));
+    return;
+  }
   if (current === 'chat') { chat.s.active && chat.s.unread.delete(chat.s.active); }
   cleanup = current === 'network' ? networkView(root, { drawer, home: () => state.stats?.config?.repeater }) : views[current](root) || null;
   paintBadges();
@@ -820,6 +857,11 @@ function signedOut() {
     h('a', { class: 'btn primary', href: '/', text: 'Open the dashboard' })));
 }
 
+// refresh the repeater's state; when openHop comes back, draw the page that couldn't be drawn before
+async function retry() {
+  const had = !!state.stats;
+  try { await loadCore(); if (!had && state.stats) { await loadSelf(state.stats.local_hash); feed.seed(); render(); } } catch (e) { if (e instanceof AuthError) signedOut(); }
+}
 async function boot() {
   applyPrefs();
   if (!token()) return signedOut();
@@ -829,7 +871,7 @@ async function boot() {
     h('div', { class: 'app' },
       h('aside', { class: 'side' }, h('a', { class: 'brand', href: '#/deck' }, reticle(34), h('div', null, h('b', { text: 'Hoptics' }), h('span', { text: 'SCOPE' }))), nav,
         h('div', { class: 'side-f' }, h('a', { class: 'side-link', href: '/', text: '← openHop dashboard' }))),
-      h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), restartNote, main)),
+      h('div', { class: 'col' }, h('header', { class: 'top' }, titleEl, h('div', { class: 'top-r' }, liveDot, clockEl)), restartNote, downNote, main)),
     drawerEl, banner, toastEl, h('button', { class: 'kiosk-x', type: 'button', 'aria-label': 'Leave wall display', onclick: leaveKiosk }, icon('close', 18)));
   feed.on('status', setLive);
   service.on('change', checkRestart);
@@ -838,9 +880,9 @@ async function boot() {
   chat.on('incoming', (m) => chime(m.k?.startsWith('d:'))); mt.on('incoming', (m) => chime(m.k?.startsWith('d:')));
   api(`/api/plugins/settings?id=hoptics.scope`).then((r) => { sharedLayout = r?.config?.deck_layout || null; if (current === 'deck' && !localStorage.getItem(LAYOUT_KEY) && sharedLayout) render(); }).catch(() => {});
   watchAlerts(); setInterval(watchAlerts, 60000); setLive(feed.state.status);
-  try { await loadCore(); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
+  try { await loadCore(); await loadSelf(state.stats?.local_hash); } catch (e) { if (e instanceof AuthError) return signedOut(); state.err = e.message; }
   feed.seed(); feed.connect(); startSessionRefresh();
-  const tickDeck = () => setTimeout(() => loadCore().then(() => { if (current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') deckRefresh?.(); }).catch(() => {}).finally(tickDeck), (Number(prefs.get('refresh')) || 30) * 1000);
+  const tickDeck = () => setTimeout(() => retry().then(() => { if (state.stats && current === 'deck' && !document.querySelector('.drawer.open') && document.visibilityState === 'visible') deckRefresh?.(); }).finally(tickDeck), state.down ? 10000 : (Number(prefs.get('refresh')) || 30) * 1000);
   tickDeck();
   addEventListener('hashchange', render);
   render();

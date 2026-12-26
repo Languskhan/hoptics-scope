@@ -39,6 +39,10 @@ MAX_MINE = 32
 MAX_MSGS = 400             # text messages (DM and channel) tracked for "Verified" in chat...
 MSG_WINDOW = 900           # ...for 15 minutes after an observer first reports them
 MAX_MSG_OBS = 64           # distinct observers counted per message
+LIVE_TREES = 24            # newest packets whose routes are sent to the live map...
+MAX_SPREAD = 80            # packets followed at once
+LIVE_S = 40                # ...while observers are still reporting them
+MAX_TREE = 64              # repeaters per packet on the live map
 MSG_TYPES = (2, 5)         # PAYLOAD_TYPE_TXT_MSG (DM) and PAYLOAD_TYPE_GRP_TXT (channel)
 TIMEOUT = 20
 HEX = re.compile(r"[0-9A-Fa-f]+")
@@ -151,16 +155,22 @@ def decode(raw):
     sha.update(payload)
     return {
         "hash": sha.digest()[:8].hex().upper(), "type": ptype, "route": route, "hops": count, "hsz": size,
-        "path": [path[k:k + size].hex().upper() for k in range(0, min(len(path), 8 * size), size)], "len": len(raw),
+        "path": [path[k:k + size].hex().upper() for k in range(0, len(path), size)], "len": len(raw),
     }
 
 
-def _num(v, lo, hi):
+def _num(v, lo, hi, places=2):
     try:
         v = float(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return round(v, 2) if lo <= v <= hi else None
+    return round(v, places) if lo <= v <= hi else None
+
+
+def observer_key(v):
+    """An observer's 12-digit key prefix. Some servers add a group and region to the key ("<key>@g3909@SMF")."""
+    v = v.split("@", 1)[0] if isinstance(v, str) else ""
+    return v.upper()[:12] if re.fullmatch(r"[0-9A-Fa-f]{12,64}", v) else ""
 
 
 def parse_item(data, topic=""):
@@ -175,12 +185,8 @@ def parse_item(data, topic=""):
     d = decode(bytes.fromhex(raw))
     if not d:
         return None
-    oid = data.get("observer_id", data.get("origin_id"))
-    if not (isinstance(oid, str) and re.fullmatch(r"[0-9A-Fa-f]{12,64}", oid)):
-        seg = topic.split("/")                    # meshcore/{IATA}/{PUBLIC_KEY}/packets
-        oid = seg[2] if len(seg) >= 4 and re.fullmatch(r"[0-9A-Fa-f]{12,64}", seg[2]) else ""
-    d["obs"] = oid.upper()[:12]
-    seg = topic.split("/")
+    seg = topic.split("/")                        # meshcore/{IATA}/{PUBLIC_KEY}/packets
+    d["obs"] = observer_key(data.get("observer_id", data.get("origin_id"))) or (observer_key(seg[2]) if len(seg) >= 4 else "")
     d["region"] = seg[1].upper() if len(seg) >= 4 and REGION.fullmatch(seg[1]) else ""
     d["name"] = text(data.get("observer_name", data.get("origin")), 32)
     d["snr"] = _num(data.get("snr", data.get("SNR")), -40, 40)
@@ -197,6 +203,7 @@ class Collector:
         self.obs = {}
         self.recent = collections.OrderedDict()
         self.seen = collections.OrderedDict()
+        self.spread = collections.OrderedDict() # packets still spreading, for the live map
         self.msgs = collections.OrderedDict()   # text packet hash -> {"t", "o": observer ids}, for chat's Verified mark
         self.minutes = collections.deque(maxlen=60)
         self.types = collections.Counter()
@@ -206,6 +213,7 @@ class Collector:
         self.region_reports = collections.Counter()
         self.dir_error = ""
         self.state, self.error, self.since = "off", "", 0
+        self.began = int(time.time())            # the counts below run from here, across reconnects
 
     def status(self, state, error=""):
         with self.lock:
@@ -227,6 +235,8 @@ class Collector:
         with self.lock:
             reg = d["region"] = self.region_of(d)
             self.region_reports[reg] += 1
+            near = not keep or reg in keep
+            self._spread(d, now, near)               # the live map can show every region; the rest of the page keeps to yours
             if keep and reg not in keep:
                 self.filtered += 1
                 return
@@ -258,7 +268,7 @@ class Collector:
                     self.seen.popitem(last=False)
             r = self.recent.get(k)
             if r is None:
-                r = self.recent[k] = {"hash": k, "t": now, "type": d["type"], "route": d["route"], "hops": d["hops"], "hsz": d["hsz"], "path": d["path"], "len": d["len"], "heard": []}
+                r = self.recent[k] = {"hash": k, "t": now, "type": d["type"], "route": d["route"], "hops": d["hops"], "hsz": d["hsz"], "path": d["path"][:8], "len": d["len"], "heard": []}
                 while len(self.recent) > MAX_RECENT:
                     self.recent.popitem(last=False)
             if len(r["heard"]) < 12 and all(h["id"] != d["obs"] for h in r["heard"]):
@@ -272,6 +282,11 @@ class Collector:
                 if len(e["o"]) < MAX_MSG_OBS:
                     e["o"].add(d["obs"])
 
+    def _per_min(self, now):
+        """Reports in each of the last 60 minutes, quiet minutes included. The last one is still filling up."""
+        got, end = {m: n for m, n in self.minutes}, now // 60
+        return [[m * 60, got.get(m, 0)] for m in range(max(end - 59, self.began // 60), end + 1)]
+
     def _regions(self):
         """Every region seen in the directory or the feed: its name, centre, observer count and reports."""
         obs = collections.Counter(e["region"] for e in self.directory.values())
@@ -282,6 +297,32 @@ class Collector:
                         "lat": info.get("lat"), "lon": info.get("lon"), "observers": obs.get(code, 0),
                         "reports": self.region_reports.get(code, 0)})
         return out[:120]
+
+    def _spread(self, d, now, near):
+        """Remember which repeaters carried a packet, in the order reported (call with the lock held)."""
+        if d["route"] not in (0, 1) or d["type"] == 9 or not d["path"]:
+            return                                # only a flood's path lists the repeaters that carried it
+        r = self.spread.setdefault(d["hash"], {"hash": d["hash"], "at": now, "near": False, "tree": {}})
+        r["near"] = r["near"] or near
+        up, tree = -1, r["tree"]                  # code -> [place in the list, place of the one before it, or -1]
+        for hop in d["path"]:
+            if hop not in tree:
+                if len(tree) >= MAX_TREE:
+                    break
+                tree[hop] = [len(tree), up]
+                r["at"] = now
+            up = tree[hop][0]
+        while len(self.spread) > MAX_SPREAD:
+            self.spread.popitem(last=False)
+
+    def _live(self, now):
+        """The newest packets still spreading, your regions' first, for the live map (call with the lock held)."""
+        live = [r for r in reversed(self.spread.values()) if r["at"] >= now - LIVE_S]
+        return sorted(live, key=lambda r: not r["near"])[:LIVE_TREES]
+
+    def live_hops(self):
+        with self.lock:
+            return list(dict.fromkeys(h for r in self._live(int(time.time())) for h in r["tree"]))
 
     def skip(self):
         with self.lock:
@@ -295,16 +336,19 @@ class Collector:
         now = int(time.time())
         with self.lock:
             obs = sorted(self.obs.values(), key=lambda o: -o["last"])
+            where = lambda o: {k: self.directory.get(o["id"], {}).get(k) for k in ("lat", "lon")}
             return {
-                "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since,
+                "settings": public_view(cfg), "state": self.state, "error": self.error, "since": self.since, "began": self.began,
                 "reports": self.reports, "unique": self.unique, "skipped": self.skipped, "filtered": self.filtered,
                 "regions": self._regions(), "directory_error": self.dir_error,
                 "types": {TYPES.get(t, str(t)): n for t, n in self.types.items()},
-                "per_min": [[m * 60, n] for m, n in self.minutes if m * 60 > now - 3600],
+                "per_min": self._per_min(now),
                 "observers": [{"id": o["id"], "region": o["region"], "name": o["name"], "n": o["n"], "first": o["first"], "last": o["last"],
-                               "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine,
+                               "snr": o["snr"], "rssi": o["rssi"], "mine": o["id"] in self.mine, **where(o),
                                "snr_avg": round(o["snr_sum"] / o["snr_n"], 1) if o["snr_n"] else None} for o in obs],
                 "recent": list(reversed([dict(r, heard=list(r["heard"])) for r in self.recent.values()])),
+                # for the live map; tree = each repeater that carried it: [code, position of the one before it, or -1]
+                "live": [{"hash": r["hash"], "near": r["near"], "tree": [[h, up] for h, (_, up) in r["tree"].items()]} for r in self._live(now)],
                 # text packets only: hash -> [observers that heard it, not counting your own boards; first heard]
                 "msgs": {k: [len(e["o"] - self.mine), e["t"]] for k, e in self.msgs.items() if e["t"] >= now - MSG_WINDOW},
             }
@@ -607,7 +651,7 @@ def fetch_json(url, ua, cap=MAX_DIR):
     with opener.open(req, timeout=TIMEOUT) as r:  # nosec B310: https only, see directory_base
         body = r.read(cap + 1)
     if len(body) > cap:
-        raise NetError("observer list too large")
+        raise NetError("reply was too large")
     return json.loads(body.decode("utf-8"))
 
 
@@ -627,11 +671,12 @@ def load_directory(base, ua):
     for o in lst[:5000]:
         if not isinstance(o, dict):
             continue
-        oid, reg = o.get("id"), o.get("iata")
-        if isinstance(oid, str) and re.fullmatch(r"[0-9A-Fa-f]{12,64}", oid) and isinstance(reg, str) and REGION.fullmatch(reg):
-            directory[oid.upper()[:12]] = {"region": reg.upper(), "name": text(o.get("name"), 32)}
-            lat, lon = _num(o.get("lat"), -90, 90), _num(o.get("lon"), -180, 180)
-            if lat is not None and lon is not None and (lat or lon):
+        oid, reg = observer_key(o.get("id")), o.get("iata")
+        if oid and isinstance(reg, str) and REGION.fullmatch(reg):
+            lat, lon = _num(o.get("lat"), -90, 90, 5), _num(o.get("lon"), -180, 180, 5)
+            placed = lat is not None and lon is not None and bool(lat or lon)
+            directory[oid] = {"region": reg.upper(), "name": text(o.get("name"), 32), "lat": lat if placed else None, "lon": lon if placed else None}
+            if placed:
                 spots.setdefault(reg.upper(), []).append((lat, lon))
     regions = {}
     try:

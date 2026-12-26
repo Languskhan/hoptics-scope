@@ -39,6 +39,10 @@ for bad in ({"raw_hex": "zz"}, {"raw_hex": "1" * 9999}, {"raw_hex": raw.hex()}, 
     r = n.parse_item(bad)
     assert r is None or r["snr"] is None, bad
 
+# a server that adds the group and region to an observer's key
+assert n.observer_key("a1b2c3d4e5f60011@g3909@SMF") == "A1B2C3D4E5F6" and n.observer_key("@SMF") == "" and n.observer_key(None) == "" and n.observer_key("a1b2") == ""
+assert n.parse_item({"raw_hex": raw.hex(), "observer_id": "a1b2c3d4e5f60011@g3909@SMF"})["obs"] == "A1B2C3D4E5F6"
+
 # ---- settings validation
 c = n.net_config({"net_source": "evil", "net_url": "javascript:alert(1)", "mqtt_host": "a b;rm", "mqtt_port": 99999, "mqtt_transport": "udp",
                   "mqtt_path": "x", "mqtt_topic": "a/#/b", "net_mine": ["zz", "a1b2c3d4e5f60011", 5] * 40, "mqtt_pass": "secret"})
@@ -202,7 +206,7 @@ def fake_fetch(url, ua, cap=n.MAX_DIR):
 n.fetch_json = fake_fetch
 dirx, regs = n.load_directory("https://h", "t")
 n.fetch_json = real
-assert {k: v for k, v in dirx.items() if not k.startswith("5C")} == {"A1B2C3D4E5F6": {"region": "SMF", "name": "Bluffs"}, "C0FFEE123456": {"region": "SFO", "name": ""}}, dirx
+assert {k: {"region": v["region"], "name": v["name"]} for k, v in dirx.items() if not k.startswith("5C")} == {"A1B2C3D4E5F6": {"region": "SMF", "name": "Bluffs"}, "C0FFEE123456": {"region": "SFO", "name": ""}}, dirx
 assert regs["SCK"]["lat"] in (37.95, 37.96) and regs["SCK"]["lon"] in (-121.29, -121.3), regs["SCK"]
 assert regs["SMF"] == {"name": "Sacramento", "lat": 38.69, "lon": -121.59} and regs["SFO"]["lat"] is None and "\x07" not in regs["SFO"]["name"], regs
 assert n.directory_base("wss://scope.sacmesh.org/ws") == "https://scope.sacmesh.org" and n.directory_base("ws://10.0.0.5/ws") is None
@@ -224,4 +228,9 @@ for _ in range(n.MAX_BURST + 50):
     w._take(json.dumps(cs), "", b)
 sn = w.col.snapshot(w.cfg)
 assert sn["reports"] >= n.MAX_BURST and sn["skipped"] <= 50, (sn["reports"], sn["skipped"])
+# quiet minutes count as zero, and nothing before the service started is shown
+q = n.Collector(); T = int(time.time()) // 60; q.began = (T - 10) * 60; q.minutes.extend([[T - 9, 4], [T - 2, 6], [T, 1]])
+pm = q._per_min(T * 60 + 30); assert len(pm) == 11 and [x[1] for x in pm] == [0, 4, 0, 0, 0, 0, 0, 0, 6, 0, 1], pm
+q.began = 0; assert len(q._per_min(T * 60)) == 60
+
 print("network tests passed")

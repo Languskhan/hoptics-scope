@@ -2,9 +2,9 @@
 import { h, clear, swap, typingIn, icon, api, feed, typeName, PAYLOAD_KEY, num, ago, clock, dist, linkQuality, saveConfig } from './core.js';
 import { spark } from './charts.js';
 import { brokerDrawer } from './broker.js';
+import { SERVERS } from './servers.js';
 
 const TYPE_NUM = { req: 0, resp: 1, dm: 2, ack: 3, advert: 4, grp: 5, gdata: 6, anon: 7, path: 8, trace: 9, multi: 10, ctrl: 11, raw: 15 };
-const PRESETS = [['SacMesh (SMF)', 'wss://scope.sacmesh.org/ws']];
 export const netState = { snap: null, err: '' };
 
 export async function loadNet() {
@@ -99,7 +99,8 @@ export function networkView(root, { drawer, home }) {
       clear(fields).append(...(src === 'corescope' ? [
         h('p', { class: 'fine', text: 'The public live feed a CoreScope server shares with its map. It carries what every observer in that region uploads, your Hoptics boards included. Read-only.' }),
         h('div', { class: 'form one' }, h('label', null, 'Feed address', url)),
-        h('div', { class: 'row gap' }, PRESETS.map(([l, u]) => h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { url.value = u; }, text: l })))]
+        h('p', { class: 'fine', text: 'Pick one for your area, or type another address. None is chosen for you.' }),
+        h('div', { class: 'row gap' }, SERVERS.map((s) => h('button', { class: 'btn ghost sm', type: 'button', onclick: () => { url.value = s.url; }, text: s.area })))]
         : src === 'mqtt' ? [
           h('p', { class: 'fine', text: 'For a broker that lets you read observer packets. Many shared observer brokers only accept uploads; if yours refuses, Scope says so.' }),
           h('div', { class: 'row gap' }, h('span', { class: 'fine', text: 'No broker of your own yet?' }), h('button', { class: 'btn ghost sm', type: 'button', onclick: openBroker, text: 'Make my own broker' })),
@@ -152,10 +153,10 @@ export function networkView(root, { drawer, home }) {
     const both = rec.filter((r) => here.has(r.hash)).length;
     const pm = (n.per_min || []).map((x) => x[1]);
     head.append(h('div', { class: 'mini-stats five' },
-      stat('Source', srcText(st)), stat('Reports / min', num(pm.length ? pm[pm.length - 1] : 0)), stat('Observers', num(n.observers.length)),
+      stat('Source', srcText(st)), stat('Reports / min', num(pm.length > 1 ? pm[pm.length - 2] : pm[0] || 0)), stat('Observers', num(n.observers.length)),
       stat('Packets', num(n.unique)), stat('Your repeater heard', rec.length ? `${Math.round((both / rec.length) * 100)}%` : '—')),
     ...(pm.length > 1 ? [spark(pm, { w: 600, h: 40 })] : []),
-    h('p', { class: 'fine', text: `${n.state === 'live' && n.since ? `Connected ${ago(n.since)}. ` : ''}${num(n.reports)} reports so far${n.skipped ? `, ${num(n.skipped)} skipped in busy bursts` : ''}.` }));
+    h('p', { class: 'fine', text: `${n.state === 'live' && n.since ? `Connected ${ago(n.since)}. ` : ''}${num(n.reports)} reports and ${num(n.unique)} packets counted${n.began ? ` since Scope's service started ${ago(n.began)}` : ''}${n.skipped ? `, ${num(n.skipped)} skipped in busy bursts` : ''}.` }));
 
     const regCard = regionsCard(n, st);
     const mine = n.observers.filter((o) => o.mine);

@@ -14,6 +14,15 @@ def fake(url):
         return {"features": [{"properties": {"id": "x1", "event": "Dense Fog Advisory", "areaDesc": "Western Yolo County\x07", "severity": "Minor", "ends": "2026-12-07T12:00:00-08:00", "description": "d" * 5000}}]}
     return {"features": [{"id": "nc1", "properties": {"mag": 4.2, "place": "10 km N of Folsom, CA", "time": 1796630000000, "title": "M 4.2"}}]}
 s.get_json = fake
+# outside the US the weather service answers 404: no error, and the page is told it isn't covered
+import io, urllib.error
+def abroad(url):
+    if 'weather.gov/points' in url: raise urllib.error.HTTPError(url, 404, 'x', {}, io.BytesIO())
+    assert 'weather.gov' not in url; return {"features": []}
+s.get_json = abroad; x = s.poll_once(dict(c, lat=51.5, lon=-0.12)); assert x['nws_covers'] is False and not x['errors'] and not x['alerts'], x
+def down(url): raise urllib.error.HTTPError(url, 503, 'x', {}, io.BytesIO())
+s._covers.clear(); s.get_json = down; x = s.poll_once(c); assert x['nws_covers'] is None and len(x['errors']) == 2, x
+s.get_json = fake
 snap = s.poll_once(c); s.write_runtime(snap)
 a = {x['source']: x for x in snap['alerts']}
 assert a['NWS']['text'] == 'NWS: Dense Fog Advisory until 12:00 - Western Yolo County', a['NWS']['text']

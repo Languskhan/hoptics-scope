@@ -1,5 +1,5 @@
 // Hoptics Scope — hand-made SVG charts (no external libs, no inline styles).
-import { h, num, dist } from './core.js';
+import { h, num, dist, prefs, linkQuality } from './core.js';
 
 let gid = 0;
 const nid = (p) => `${p}${++gid}`;
@@ -30,9 +30,11 @@ export function spark(values, { color = 'var(--c1)', w = 120, h: hh = 34 } = {})
 // Full time chart with hover crosshair. series: [{name, color, points:[[t,v]...]}]
 // stack: series add up; each area sits on the one before it and the tooltip shows a total.
 export function timeChart(series, { height = 220, unit = '', band = null, fmt = (v) => num(v, 1), stack = false } = {}) {
+  // a reading that isn't a number is a gap, and one without a usable time is left out
+  series = series.map((s) => ({ ...s, points: s.points.filter(([t]) => typeof t === 'number' && t > 0 && t < 8e12).map(([t, v]) => [t, typeof v === 'number' && isFinite(v) ? v : null]) }));
   if (stack) {
     const acc = new Map();
-    series = series.map((s) => ({ ...s, points: s.points.map(([t, v]) => { const b = acc.get(t) || 0, top = b + (isFinite(v) && v > 0 ? v : 0); acc.set(t, top); return [t, top, b, v]; }) }));
+    series = series.map((s) => ({ ...s, points: s.points.map(([t, v]) => { if (v == null) return [t, null, null, null]; const b = acc.get(t) || 0, top = b + (isFinite(v) && v > 0 ? v : 0); acc.set(t, top); return [t, top, b, v]; }) }));
   }
   const W = 800, H = height, L = 46, R = 12, T = 14, B = 26;
   const all = series.flatMap((s) => s.points.map((p) => p[1]));
@@ -53,7 +55,7 @@ export function timeChart(series, { height = 220, unit = '', band = null, fmt = 
   }
   for (let i = 0; i <= 4; i++) {
     const t = t0 + ((t1 - t0) * i) / 4;
-    svg.append(h('text', { x: X(t), y: H - 6, class: 'axis', 'text-anchor': i === 0 ? 'start' : i === 4 ? 'end' : 'middle', text: new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }));
+    svg.append(h('text', { x: X(t), y: H - 6, class: 'axis', 'text-anchor': i === 0 ? 'start' : i === 4 ? 'end' : 'middle', text: t1 - t0 > 129600 ? new Date(t * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) : new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: prefs.get('clock24') ? false : undefined }) }));
   }
   if (band) svg.append(h('rect', { x: L, width: W - L - R, y: Y(band[1]), height: Math.max(1, Y(band[0]) - Y(band[1])), class: 'band' }));
   for (const s of series) {
@@ -143,7 +145,7 @@ export function radar(nodes, { size = 420, maxKm, sweep = true } = {}) {
   for (const n of nodes) {
     if (n.km == null || n.deg == null) continue;
     const rad = (n.deg - 90) * Math.PI / 180, rr = scale(n.km);
-    const tone = n.snr == null ? 'mute' : n.snr >= 0 ? 'good' : n.snr >= -7 ? 'warn' : 'bad';
+    const tone = linkQuality(n.snr).tone;
     const g = h('g', { class: `rd-node t-${tone}${n.onClick ? ' clickable' : ''}`, tabindex: n.onClick ? 0 : null, onclick: n.onClick, onkeydown: (e) => { if (e.key === 'Enter') n.onClick?.(); } },
       n.zero ? h('circle', { cx: C + Math.cos(rad) * rr, cy: C + Math.sin(rad) * rr, r: 9, class: 'rd-halo' }) : null,
       h('circle', { cx: C + Math.cos(rad) * rr, cy: C + Math.sin(rad) * rr, r: n.repeater ? 4.5 : 3.2, class: 'rd-dot' }),
@@ -223,7 +225,7 @@ export function sankey({ total, forwarded, reasons }) {
   const pct = (v) => `${num((v / total) * 100, 1)}%`;
   const fH = forwarded * k, dY = T + fH + gap2;
   band(x1 + NW, T, x2, T, fH, 'c1', 'Forwarded', [['Packets', num(forwarded)], ['Share', pct(forwarded)]]);
-  band(x1 + NW, T + fH, x2, dY, dropped * k, 'c3', 'Dropped', [['Packets', num(dropped)], ['Share', pct(dropped)]]);
+  band(x1 + NW, T + fH, x2, dY, dropped * k, 'c3', 'Not passed on', [['Packets', num(dropped)], ['Share', pct(dropped)]]);
   let src = dY, y3 = dY, lastLab = -99;
   const labs = [];
   rs.forEach((r) => {
@@ -241,14 +243,14 @@ export function sankey({ total, forwarded, reasons }) {
     h('text', { x: x1 - 10, y: T + (total * k) / 2, class: 'sk-lab', 'text-anchor': 'end' }, h('tspan', { text: 'Heard' })),
     h('text', { x: x1 - 10, y: T + (total * k) / 2 + 18, class: 'sk-v', 'text-anchor': 'end', text: num(total) }),
     h('text', { x: x2, y: T - 8, class: 'sk-lab' }, h('tspan', { text: 'Forwarded ' }), h('tspan', { class: 'sk-v', text: `${num(forwarded)} · ${pct(forwarded)}` })),
-    h('text', { x: x2, y: dY - 8, class: 'sk-lab' }, h('tspan', { text: 'Dropped ' }), h('tspan', { class: 'sk-v', text: `${num(dropped)} · ${pct(dropped)}` })),
+    h('text', { x: x2, y: dY - 8, class: 'sk-lab' }, h('tspan', { text: 'Not passed on ' }), h('tspan', { class: 'sk-v', text: `${num(dropped)} · ${pct(dropped)}` })),
     ...labs);
   wrap.prepend(svg);
   return wrap;
 }
 
-// Neighbour tone, shared with the radar: SNR >= 0 good, >= -7 marginal, else poor; unheard for a day = stale.
-export const nodeTone = (n) => (n.last && Date.now() / 1000 - n.last > 86400 ? 'mute' : n.snr == null ? 'mute' : n.snr >= 0 ? 'good' : n.snr >= -7 ? 'warn' : 'bad');
+// Node tone: link quality, or grey when unheard for a day.
+export const nodeTone = (n) => (n.last && Date.now() / 1000 - n.last > 86400 ? 'mute' : linkQuality(n.snr).tone);
 
 // Honeycomb: every neighbour as one hex, coloured by link quality. nodes [{name, snr, last, onClick}]
 export function honeycomb(nodes, { cols = 18 } = {}) {

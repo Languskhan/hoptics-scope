@@ -2,7 +2,8 @@
 
 Fetches weather (NWS) and earthquake (USGS) alerts for the configured area,
 optionally follows Hoptics Network (hoptics_scope_net) and a Meshtastic node on
-the Pi (hoptics_scope_mesh), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
+the Pi (hoptics_scope_mesh), looks up where packets went (hoptics_scope_reach),
+counts the channels heard and the airtime used (hoptics_scope_chan), and publishes them to $OPENHOP_PLUGIN_DATA/runtime.json, which only signed-in openHop
 users can read (GET /api/plugins/runtime). It opens no network port. It never
 transmits on MeshCore; on Meshtastic it sends only the text messages you send from
 Scope's chat (alerts are always a manual button).
@@ -18,17 +19,20 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
+import hoptics_scope_chan as chan
 import hoptics_scope_mesh as mesh
 import hoptics_scope_net as net
+import hoptics_scope_reach as reach
 
 try:  # the installed wheel's version, so it can never drift from pyproject.toml
     from importlib.metadata import version as _pkg_version
     VERSION = _pkg_version("hoptics-scope")
 except Exception:
-    VERSION = "0.8.10"
+    VERSION = "0.8.21"
 DATA = os.environ.get("OPENHOP_PLUGIN_DATA") or os.getcwd()
 UA = f"HopticsScope/{VERSION} (openHop plugin; github.com/Languskhan)"
 MAX_BYTES = 2 * 1024 * 1024
@@ -104,7 +108,30 @@ def get_json(url):
     return json.loads(body.decode("utf-8"))
 
 
+def nws_covers(cfg):
+    """The National Weather Service only covers the United States: False when it says it has nothing for this spot.
+    Asked once for each place; a network problem counts as an error, not as an answer."""
+    spot = f"{cfg['lat']:.4f},{cfg['lon']:.4f}"
+    if spot not in _covers:
+        try:
+            get_json("https://api.weather.gov/points/" + urllib.parse.quote(spot))
+            ok = True
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code != 404:
+                raise
+            ok = False
+        _covers.clear()
+        _covers[spot] = ok
+    return _covers[spot]
+
+
+_covers = {}
+
+
 def nws_alerts(cfg):
+    if not nws_covers(cfg):
+        return []
     url = "https://api.weather.gov/alerts/active?point=" + urllib.parse.quote(f"{cfg['lat']:.4f},{cfg['lon']:.4f}")
     out = []
     for f in (get_json(url).get("features") or [])[:MAX_ALERTS]:
@@ -179,6 +206,7 @@ def poll_once(cfg):
         "service": "hoptics-scope", "version": VERSION, "updated": int(time.time()),
         "config": {k: cfg[k] for k in ("lat", "lon", "radius_km", "quake_min_mag", "nws", "usgs", "poll_minutes", "channel")},
         "alerts": alerts[:MAX_ALERTS], "errors": errors[:5],
+        "nws_covers": next(iter(_covers.values()), None),
     }
 
 
@@ -238,6 +266,11 @@ def main():
     ncfg = net.net_config(raw)
     network = net.Network(ncfg, UA)
     network.start()
+    old_ask = reach.ask_config(raw)
+    rch = reach.Reach(ncfg, UA, network.col, seen=old_ask["id"] if old_ask else None)
+    rch.start()
+    chans = chan.Channels(DATA, raw)
+    chans.start()
     mcfg = mesh.mt_config(raw)
     mt = mesh.Mesh(mcfg, DATA)
     mt.start()
@@ -259,6 +292,8 @@ def main():
             seen_mtime = mtime
             raw = read_raw_config()
             mt.take_outbox(mesh.outbox(raw.get("mt_outbox")))
+            rch.ask(reach.ask_config(raw))
+            chans.settings(raw)
             mine = net.net_config(raw)["net_mine"]      # "my boards" changes apply live: no restart, so the feed stays connected
             if mine != ncfg["net_mine"]:
                 ncfg["net_mine"] = mine
@@ -272,10 +307,18 @@ def main():
             next_ports = now + 30
         if (mt.urgent and now - last_write >= 2) or (mt.dirty and now - last_write >= 15):
             next_write = 0                        # chat reaches the page within ~2 s; other Meshtastic news is batched (spares the SD card)
+        if rch.fresh.is_set() and now - last_write >= 1:
+            rch.fresh.clear()
+            next_write = 0
+        if chans.fresh.is_set():
+            chans.fresh.clear()
+            next_write = 0
         if now >= next_write:
             last_write = now
             snap = dict(base)
             snap["network"] = network.col.snapshot(ncfg)
+            snap["reach"] = rch.snapshot(network.col.live_hops())
+            snap["channels"] = chans.snapshot()
             snap["meshtastic"] = mt.snapshot(ports)
             snap["updated_net"] = int(now)
             write_runtime(snap)
@@ -288,6 +331,8 @@ def main():
     deadline = time.monotonic() + SHUTDOWN_BUDGET
     poller.stop.set()
     network.shutdown()
+    rch.shutdown()
+    chans.shutdown()
     mt.shutdown(deadline)
     return 0
 
