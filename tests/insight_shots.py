@@ -23,8 +23,13 @@ with sync_playwright() as p:
         x = g.locator(f'.in-ch:has-text("Filter <i>{d}</i>") button:has-text("Delete")'); x.click(); x.click(); g.wait_for_selector(f'.in-pick:has-text("Filter <i>{d}</i>")', state='detached')
         tab('Channels'); g.wait_for_selector('.in-chan .in-row:has-text("#test")'); assert 'code 86' in g.inner_text('.in-chan'); g.fill('input[aria-label="Channel name"]', 'SecretPlace'); g.click('text=Add >> nth=-1'); g.wait_for_selector('.in-chan .in-row:has-text("#secretplace")'); assert 'code 86' not in g.inner_text('.in-chan'); shot('chan')
         g.click('.chip:has-text("#secretplace")'); g.wait_for_selector('.in-chan .in-row:has-text("code 86")')   # names are shared by every browser: take it out again
+        g.request.post(U.split('/plugins')[0] + '/api/plugins/settings', data={'config': {'advert_claim': None}})   # each screen size starts without a cooldown
         n = len(posts); g.goto(U + 'reach'); tab('Trace a route'); assert g.is_disabled('text=Send one trace'); g.fill('input[aria-label="Repeater to add"]', 'nope'); g.press('input[aria-label="Repeater to add"]', 'Enter'); assert "hasn't heard" in g.inner_text('.v-reach p[role=status]')
         if g.locator('.chip:has-text("+ ")').count() == 0: raise SystemExit('no direct neighbours offered')
         g.click('.chip:has-text("+ ") >> nth=0'); g.click('.chip:has-text("+ ") >> nth=0'); assert not [u for u in posts if 'trace' in u or 'advert' in u], 'nothing is transmitted before the button'
-        g.click('text=Send one trace'); g.wait_for_selector('.rc-leg', timeout=9000); shot('trace'); assert g.locator('.rc-leg').count() == 4 and [u for u in posts[n:] if 'trace' in u].__len__() == 1; assert g.is_disabled('text=Send one trace'); c.close()
+        g.click('text=Send one trace'); g.wait_for_selector('.rc-leg', timeout=9000); shot('trace'); assert g.locator('.rc-leg').count() == 4 and [u for u in posts[n:] if 'trace' in u].__len__() == 1; assert g.is_disabled('text=Send one trace')
+        # leaving and coming back doesn't skip the wait: it is kept on the repeater
+        n = len(posts); g.goto(U + 'insights'); g.goto(U + 'reach'); tab('Trace a route'); g.click('.chip:has-text("+ ") >> nth=0')
+        if g.is_enabled('text=Send one trace'): g.click('text=Send one trace'); g.wait_for_selector('text=Give the mesh a moment')
+        assert not [u for u in posts[n:] if 'trace' in u]; c.close()
     b.close(); assert not errs, errs; print('insights and trace checks passed')

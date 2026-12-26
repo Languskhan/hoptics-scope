@@ -6,6 +6,7 @@ import { follow, sentLog, testVerdict, testLine, readAdvert, pathOf, placed, kmB
 import { traceBytes, thereAndBack, traceLegs } from './insightlib.js';
 import { replayMap } from './replay.js';
 import { SERVERS } from './servers.js';
+import { chat } from './chat.js';
 
 const TABS = [['follow', 'Follow a packet'], ['test', 'Test a node'], ['links', 'Who hears you'], ['log', 'TX log'], ['trace', 'Trace a route']];
 const S = { tab: 'follow', hash: '', packets: null, log: [], done: new Map(), links: new Map(), test: null, target: null };
@@ -226,7 +227,13 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       const advert = async () => {
         if (!self1 || state.sent) return;
         state.sent = true;
-        try { await api('/api/send_advert', { method: 'POST', body: { mode: 'flood' }, timeout: 15000 }); } catch (e) { state.note = `The advert didn't go out: ${e.message}`; }
+        const r = await chat.onAir('flood', () => { state.out = true; return api('/api/send_advert', { method: 'POST', body: { mode: 'flood' }, timeout: 15000 }); }, { still: live });
+        if (!r.sent) {                     // held back by the shared cooldown: end this test and say why
+          if (!live()) return;
+          run += 1; un(); clearInterval(tm); if (server()) ask('stop', {}, { secs: 2 }).catch(() => {});
+          start.disabled = false; clear(status); clear(result).append(errBox(r.text, () => begin(pick))); return;
+        }
+        if (!r.ok) state.note = `openHop didn't confirm the advert: ${r.text}`;
         show();
       };
       const facts = () => {
@@ -243,7 +250,7 @@ export function reachView(root, { drawer, go, nodes, stats }) {
       function show(done = false) {
         if (!live() && !done) return;
         const x = facts(), left = Math.max(0, Math.round((state.end - Date.now()) / 1000));
-        clear(status).append(done ? '' : h('div', { class: `verdict t-${x ? 'good' : 'c1'}` }, h('b', { text: x ? 'Heard it. Collecting reports…' : self1 ? (state.sent ? 'Advert sent. Listening…' : 'Getting ready…') : `Listening. Now send a flood advert from ${target.name}` }),
+        clear(status).append(done ? '' : h('div', { class: `verdict t-${x ? 'good' : 'c1'}` }, h('b', { text: x ? 'Heard it. Collecting reports…' : self1 ? (state.out ? 'Advert sent. Listening…' : 'Getting ready…') : `Listening. Now send a flood advert from ${target.name}` }),
           h('p', { text: `${self1 || x ? '' : 'In the MeshCore app: Advert, then Flood. '}${left} seconds left.${state.note ? ` ${state.note}` : ''}` }), stop));
         if (!x) return;
         const s = JSON.stringify([x.f.hops.length, x.f.observers.length, x.local, done]); if (s === sig) return; sig = s;
@@ -403,9 +410,10 @@ export function reachView(root, { drawer, go, nodes, stats }) {
     async function send() {
       const codes = thereAndBack(route.map(code)), first = route.map((n) => n.name.trim()).join(', '); if (!codes.length || busy) return;
       const secs = Math.min(45, 10 + 3 * codes.length); busy = true; draw();
-      clear(out).append(h('section', { class: 'card glass' }, h('div', { class: 'verdict t-c1' }, h('b', { text: 'Trace sent. Waiting for it to come back…' }), h('p', { text: `${codes.length + 1} radio steps, up to ${secs} seconds.` }))));
-      let r = null, err = '';
-      try { r = await api('/api/trace', { method: 'POST', body: { path: codes, path_hash_mode: mode === 1 || mode === 2 ? mode : 0, timeout: secs }, timeout: (secs + 8) * 1000 }); if (!Array.isArray(r?.path)) throw new Error(r?.error || 'No answer came back.'); } catch (e) { err = e.message; }
+      clear(out).append(h('section', { class: 'card glass' }, h('div', { class: 'verdict t-c1' }, h('b', { text: 'Sending a trace and waiting for it to come back…' }), h('p', { text: `${codes.length + 1} radio steps, up to ${secs} seconds.` }))));
+      const a = await chat.onAir('trace', () => api('/api/trace', { method: 'POST', body: { path: codes, path_hash_mode: mode === 1 || mode === 2 ? mode : 0, timeout: secs }, timeout: (secs + 8) * 1000 }), { busy: secs, still: live });
+      if (!a.sent) { busy = false; if (live()) { clear(out).append(h('div', { class: 'verdict t-warn' }, h('b', { text: 'Not sent' }), h('p', { text: a.text }))); draw(); } return; }
+      const r = a.value, err = !a.ok ? a.text : Array.isArray(r?.path) ? '' : r?.error || 'No answer came back.';
       if (live()) {
         if (r && !err) result(traceLegs(r), r.rtt_ms);
         else clear(out).append(h('section', { class: 'card glass' }, /404/.test(err) ? h('div', { class: 'verdict t-warn' }, h('b', { text: 'Needs a newer openHop' }), h('p', { text: 'This openHop version has no trace feature. Update it from the openHop dashboard.' }))

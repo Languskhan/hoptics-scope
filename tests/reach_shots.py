@@ -1,6 +1,6 @@
 """Drives the Reach page in a real browser against tests/mock_server.py (ports 8765 with a server, 8766 without) and
 fails on any page error, sideways scroll or unescaped name. Pictures go to /tmp/reach_*.png."""
-import sys
+import sys, time
 from playwright.sync_api import sync_playwright
 INIT = "localStorage.setItem('pymc_jwt_token','x.y.z');localStorage.setItem('pymc_client_id','t')"
 with sync_playwright() as p:
@@ -23,8 +23,13 @@ with sync_playwright() as p:
         g.click('.rc-tx >> nth=3'); g.wait_for_selector('.rp-hops li', timeout=15000)
         tab(g, 'Who hears you'); g.wait_for_selector('.rc-lk:not(.head)', timeout=15000); ok(g, d + '_links')
         g.fill('.v-reach input.search', 'ridge'); g.press('.v-reach input.search', 'Enter'); g.wait_for_selector('.rc-near', timeout=10000); g.click('.rc-near >> nth=0'); g.wait_for_selector('.rc-lk:not(.head)', timeout=10000)
+        g.request.post('http://127.0.0.1:8765/api/plugins/settings', data={'config': {'advert_claim': None}})   # each screen size starts without a cooldown
         tab(g, 'Test a node'); g.click('.rc-go .btn'); g.wait_for_selector('.t-good:has-text("Heard it")', timeout=30000); ok(g, d + '_testing')
-        g.wait_for_selector('.muted:has-text("Tested")', timeout=70000); g.wait_for_timeout(500); ok(g, d + '_tested'); g.close()
+        g.wait_for_selector('.muted:has-text("Tested")', timeout=70000); g.wait_for_timeout(500); ok(g, d + '_tested')
+        n = []; g.on('request', lambda r: n.append(r.url) if 'send_advert' in r.url else None)
+        g.request.post('http://127.0.0.1:8765/api/plugins/settings', data={'config': {'advert_claim': {'id': 'x', 'kind': 'flood', 'next': int(time.time() * 1000) + 40000}}})   # another browser just sent one
+        g.evaluate("localStorage.removeItem('hoptics.scope.advertNext')")
+        g.click('.rc-go .btn'); g.wait_for_selector('text=Give the mesh a moment', timeout=20000); assert not n, 'nothing goes out during the cooldown'; ok(g, d + '_held'); g.close()
     g = page(1440, 1000, 8766); g.wait_for_selector('.rchip'); g.wait_for_timeout(2500); assert 'No server set' in g.inner_text('.toolbar'); ok(g, 'none')
     tab(g, 'Who hears you'); g.wait_for_selector('.rchip'); tab(g, 'Test a node'); g.click('.seg button:has-text("Another node")'); g.fill('.rc-form input', 'x<b>'); ok(g, 'none_test'); g.close()
     g = page(1200, 900, 8765, calm=True); g.wait_for_selector('.rp-hops li', timeout=15000); g.wait_for_timeout(500); assert int(g.inner_text('.rp-nums b >> nth=0')) > 30, 'reduced motion shows the end'; g.close()

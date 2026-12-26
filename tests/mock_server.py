@@ -122,7 +122,7 @@ class H2(H):
             t = json.loads(b); time.sleep(.6)
             if len(t['path']) == 1 and t['path'][0] == CODES[1]: return self.j({"success": False, "error": "Trace timeout after 13s"})
             return self.j({"success": True, "data": {"path": ["0x5e29"] + ["0x" + c.lower() for c in t['path']] + ["0x5e29"], "path_snrs": [(30 - 9 * i) & 255 for i in range(len(t['path']))], "snr_db": 6.5, "rtt_ms": 2210.4}})
-        if self.path.startswith('/api/plugins/settings'): cf = json.loads(b).get('config') or {}; REACH.ask(hr.ask_config(cf)); NAMES.update({k: v for k, v in cf.items() if k in ('chan_names', 'chan_own', 'air_radio')}); CHAN.settings(NAMES)
+        if self.path.startswith('/api/plugins/settings'): cf = json.loads(b).get('config') or {}; REACH.ask(hr.ask_config(cf)); NAMES.update({k: v for k, v in cf.items() if k in ('chan_names', 'chan_own', 'air_radio', 'advert_claim')}); CHAN.settings(NAMES)
         if self.path.startswith('/api/send_advert'): FAKE.advert(ME, 'Bluffs <b>G3</b>', LAT, LON)
         self.j({'success': True})
 

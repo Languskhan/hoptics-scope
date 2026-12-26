@@ -351,14 +351,14 @@ export const chat = (() => {
   const secsLeft = (next, now = Date.now()) => Math.min(Math.ceil((next - now) / 1000), ADVERT_WAIT.flood);
   const NO_RECORD = "Scope couldn't check the shared advert cooldown with openHop, so nothing was sent. Try again in a moment.";
 
-  function claim(kind, floor) {
+  function claim(kind, floor, wait = ADVERT_WAIT[kind]) {
     return withLock(async () => {
       await settling;
       let prev;
       try { prev = await readClaim(); } catch { return { text: NO_RECORD }; }
       const left = secsLeft(Math.max(floor, prev?.next || 0));
       if (left > 0) return { next: prev?.next, text: `Give the mesh a moment: you can advert again in ${left} s.` };
-      const mine = { id: randomId(), kind, next: Date.now() + ADVERT_WAIT[kind] * 1000 };
+      const mine = { id: randomId(), kind, next: Date.now() + wait * 1000 };
       try {
         await saveConfig({ advert_claim: mine }, { restart: false });
         const back = await readClaim();
@@ -426,12 +426,31 @@ export const chat = (() => {
       finish();
     }
   }
+  // Reach's two buttons that transmit (a test advert and a trace) go through here, so they share the
+  // one cooldown above with the Advert panel: across pages, tabs and browsers. `busy` is how long the
+  // send itself can take. `still` says whether the user is still waiting for it: if not, nothing goes
+  // out. A send that fails may have gone out anyway, so the wait is kept.
+  async function onAir(kind, fn, { busy = 0, still = () => true } = {}) {
+    const wait = kind === 'flood' ? ADVERT_WAIT.flood : ADVERT_WAIT.zero, held = (left) => ({ ok: false, sent: false, text: `Give the mesh a moment: you can send again in ${left} s.` });
+    const was = localNext(), left = secsLeft(Math.max(advertNext, was));
+    if (left > 0) return held(left);
+    setLocal(Date.now() + (busy + wait) * 1000);
+    const c = await claim(kind, Math.max(advertNext, was), busy + wait);
+    if (!c.mine) {
+      if (Number.isFinite(c.next) && c.next > Date.now()) { setNext(Math.min(c.next, Date.now() + ADVERT_WAIT.flood * 1000)); return held(Math.max(1, secsLeft(c.next))); }
+      setLocal(was); return { ok: false, sent: false, text: c.text };
+    }
+    if (!still()) { setNext(0); reclaim(c, c.prev); return { ok: false, sent: false, text: 'Stopped before anything was sent.' }; }
+    try { return { ok: true, sent: true, value: await fn() }; }
+    catch (e) { return { ok: false, sent: true, text: e?.message || 'openHop did not answer.' }; }
+    finally { setNext(Date.now() + wait * 1000); reclaim(c, { ...c.mine, next: advertNext }); }
+  }
   function open(k) { s.active = k; s.unread.delete(k); bus.emit('change'); }
 
   // A page showing chat calls this, and the function it returns when it closes.
   function watch() { s.watching++; if (s.active) s.unread.delete(s.active); return () => { s.watching--; }; }
 
-  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, open, key, room, size, watch };
+  return { s, on: bus.on, loadCompanions, connect, disconnect, send, retry, advert, onAir, open, key, room, size, watch };
 })();
 
 // A contact's saved route. The byte packs two things: the top two bits are how long each hop's
