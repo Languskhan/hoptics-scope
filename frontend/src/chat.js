@@ -64,10 +64,13 @@ export const chat = (() => {
   const key = { ch: (i) => `c:${i}`, dm: (pk) => `d:${pk}` };
 
   function convo(k, st = store(s.name)) { if (!st.convos.has(k)) st.convos.set(k, []); return st.convos.get(k); }
+  // On a channel two people can say the same thing in the same second, so the name has to match too.
+  // A direct conversation has only one other person, whose name may have been learned since.
+  const sameSender = (k, a, b) => k[0] !== 'c' || a.from === b.from;
   function add(k, m, st = store(s.name)) {
     const list = convo(k, st);
     // openHop's history may have delivered this one already: count it as new, but show it once
-    const twin = m.mine ? null : list.find((x) => x.hid && !x.live && !x.mine && x.t === m.t && x.text === m.text);
+    const twin = m.mine ? null : list.find((x) => x.hid && !x.live && !x.mine && x.t === m.t && x.text === m.text && sameSender(k, x, m));
     if (twin) twin.live = true;
     else { m.at = Date.now() / 1000; list.push(m); if (list.length > MAX_MSGS) list.shift(); }
     // read only if this conversation is open on a page someone is on
@@ -91,32 +94,41 @@ export const chat = (() => {
     s.name = name; set('connecting');
     const c = new WsFrameConnection(wsUrl('/ws/companion_frame', { token: token(), companion_name: name }));
     conn = c;
+    // Everything below belongs to this link. Once another has replaced it, whatever it still
+    // delivers is dropped, so nothing from one companion is ever filed under the next.
+    const here = () => conn === c;
     c.on('connected', async () => {
+      if (!here()) return;
       try {
-        s.self = await c.getSelfInfo(5000).catch(() => null);
+        const self = await c.getSelfInfo(5000).catch(() => null);
+        if (!here()) return;
+        s.self = self;
         const chans = await c.getChannels();
+        if (!here()) return;
         s.channels = chans.filter((x) => x.name && x.name.trim()).map((x) => ({ idx: x.channelIdx, name: x.name.slice(0, 32) }));
-        await refreshContacts();
+        await refreshContacts(c);
+        if (!here()) return;
         set('online');
         if (!s.active && s.channels.length) s.active = key.ch(s.channels[0].idx);
-        drain();
+        drain(c);
         loadHistory(c, name);
-      } catch (e) { set('error', 'Connected, but the companion did not answer. Try again.'); }
+      } catch (e) { if (here()) set('error', 'Connected, but the companion did not answer. Try again.'); }
     });
     c.on('disconnected', () => {
-      if (conn !== c) return;
+      if (!here()) return;
       const why = c.closeCode === 1008 ? (c.closeReason || 'refused') : '';
       set(why ? 'error' : 'evicted', why === 'unauthorized' ? 'Your dashboard login expired. Sign in again.' : why ? `openHop refused the link: ${why}.` : '');
     });
-    c.on(Constants.PushCodes.MsgWaiting, drain);
-    c.on(Constants.PushCodes.SendConfirmed, (p) => onAck(p));
-    c.on(Constants.PushCodes.Advert, () => refreshContacts().then(() => bus.emit('change')));
+    c.on(Constants.PushCodes.MsgWaiting, () => drain(c));
+    c.on(Constants.PushCodes.SendConfirmed, (p) => onAck(p, name));
+    c.on(Constants.PushCodes.Advert, () => refreshContacts(c).then(() => bus.emit('change')));
   }
   function disconnect() { if (conn) { const c = conn; conn = null; c.close(); } s.status = 'off'; bus.emit('change'); }
 
-  async function refreshContacts() {
-    if (!conn) return;
-    const list = await conn.getContacts();
+  async function refreshContacts(link) {
+    if (conn !== link) return;
+    const list = await link.getContacts();
+    if (conn !== link) return;
     s.contacts = list.map((c) => ({ pk: hex(c.publicKey), raw: c.publicKey, name: (c.advName || '').slice(0, 32) || hex(c.publicKey).slice(0, 8), type: c.type, outPathLen: c.outPathLen, last: c.lastAdvert }))
       .sort((a, b) => (b.last || 0) - (a.last || 0));
   }
@@ -185,7 +197,7 @@ export const chat = (() => {
       const k = x.is_channel ? key.ch(x.channel_idx) : dmKey(other, st), list = convo(k, st), raw = x.text.slice(0, 400);
       const said = mine ? { from: s.self?.name || 'Me', text: raw } : x.is_channel ? named(raw) : { from: s.contacts.find((c) => key.dm(c.pk) === k)?.name || other.slice(0, 8), text: raw };
       // the same message seen live: keep that one, it knows more (receipt, repeats)
-      const twin = list.find((m) => !m.hid && !!m.mine === mine && m.text === said.text && (mine ? m.stage !== 'failed' && Math.abs(m.t - x.timestamp) < 60 : m.t === x.timestamp));
+      const twin = list.find((m) => !m.hid && !!m.mine === mine && m.text === said.text && (mine ? m.stage !== 'failed' && Math.abs(m.t - x.timestamp) < 60 : m.t === x.timestamp && sameSender(k, m, said)));
       if (twin) { twin.hid = x.id; twin.live = true; twin.at = x.created_at; }
       else if (mine) list.push({ ...said, mine: true, t: x.timestamp, at: x.created_at, hid: x.id, kind: x.is_channel ? 'ch' : 'dm', stage: 'past', repeats: [], target: k.slice(2), companion: s.name });
       else list.push({ ...said, t: x.timestamp, at: x.created_at, hid: x.id, hops: Number.isInteger(x.path_len) ? hopsOf(x.path_len) : null, snr: Number.isFinite(x.snr) ? x.snr : null });
@@ -194,13 +206,15 @@ export const chat = (() => {
     for (const list of touched) { list.sort((a, b) => a.at - b.at); if (list.length > MAX_MSGS) list.splice(0, list.length - MAX_MSGS); }
   }
 
-  let draining = false;
-  async function drain() {
-    if (!conn || draining) return; draining = true;
+  // Reads waiting messages, one reader per link. A link that drops mid-request leaves its reader
+  // waiting for good, so the next link must never have to wait for it.
+  const draining = new WeakSet();
+  async function drain(link) {
+    if (conn !== link || draining.has(link)) return; draining.add(link);
     try {
       for (let i = 0; i < 1000; i++) {
-        const m = await conn.syncNextMessage();
-        if (!m) break;
+        const m = await link.syncNextMessage();
+        if (!m || conn !== link) break;   // a late answer from a replaced link is not this companion's
         if (m.channelMessage) {
           const cm = m.channelMessage;
           add(key.ch(cm.channelIdx), { ...named(String(cm.text || '').slice(0, 400)), t: cm.senderTimestamp, hops: hopsOf(cm.pathLen), snr: cm.snr });
@@ -210,7 +224,7 @@ export const chat = (() => {
           add(dmKey(pre), { from: who ? who.name : pre.slice(0, 8), text: String(dm.text || '').slice(0, 400), t: dm.senderTimestamp, hops: hopsOf(dm.pathLen), snr: dm.snr });
         }
       }
-    } catch { /* link dropped */ } finally { draining = false; }
+    } catch { /* link dropped */ } finally { draining.delete(link); }
   }
 
   // ---------- Message Detective ----------
@@ -252,8 +266,8 @@ export const chat = (() => {
     }
     if (changed) bus.emit('change');
   });
-  function onAck(p) {
-    const m = pending.find((x) => x.ack === p.ackCode);
+  function onAck(p, name) {
+    const m = pending.find((x) => x.ack === p.ackCode && x.companion === name);
     if (!m) return;
     m.stage = 'delivered'; m.rtt = p.roundTrip; clearTimeout(m.timer); bus.emit('change');
   }
@@ -557,6 +571,9 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); doSend(); } });
   function doSend() {
     const v = input.value; closeMenu();
+    // The box still belongs to the conversation it was painted for. If another has been picked and
+    // not painted yet, send nothing: the text is kept as a draft where it was written.
+    if (!draftFor || draftFor !== draftKey() || chat.s.status !== 'online') { schedule(); return; }
     if (over()) { counter.textContent = `${chat.size(v.trim()) - chat.room()} too long`; return; }   // keep the text, never send half of it
     input.value = ''; count(); chat.send(v);
   }
@@ -568,7 +585,9 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
   }
   let filter = '';
   let tab = chat.s.active?.[0] === 'd' ? 'dm' : ['dm', 'ch', 'ct'].includes(prefs.get('chatTab')) ? prefs.get('chatTab') : 'ch';
-  const drafts = new Map(); let draftFor = null;   // unsent text stays with its own conversation
+  // Unsent text stays with its own conversation on its own companion: channel 0 on one is not channel 0 on another.
+  const drafts = new Map(); let draftFor = null;
+  const draftKey = () => (chat.s.active ? JSON.stringify([chat.s.name, chat.s.active]) : null);
   const painted = new WeakSet();                   // messages already shown, so they don't animate in again
   // The layout is built once per status; updates only refresh the list, header and thread,
   // so the composer is never detached and typing is never interrupted.
@@ -605,9 +624,9 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
       return;
     }
     if (shellFor !== 'online' || !shell) { shellFor = 'online'; shell = build(); listSig = threadSig = ''; shownKey = null; }
-    if (draftFor !== s.active) {
+    if (draftFor !== draftKey()) {
       if (draftFor) drafts.set(draftFor, input.value);
-      input.value = drafts.get(s.active) || ''; draftFor = s.active; closeMenu(); count();
+      draftFor = draftKey(); input.value = drafts.get(draftFor) || ''; closeMenu(); count();
     }
     // conversation list / picker: rebuilt only when something it shows changed
     const lists = groups(s), title = lists.dm.concat(lists.ch, lists.people, lists.infra).find((x) => x.k === s.active)?.name;
