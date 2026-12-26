@@ -146,5 +146,30 @@ r = await p; assert.equal(r.ok, false); assert.match(r.text, /closed/);
 skew += 61000; ws = await link('compB');
 p = chat.advert('zero'); await tick(); reply(ws, 0); assert.equal((await p).ok, true);
 
+// 7. Reach's test advert and trace share the same cooldown, with the Advert panel and with other tabs
+skew += 61000; await tick(); let went = 0;
+const go = async () => { went++; return 'answer'; };
+r = await chat.onAir('flood', go); assert.deepEqual([r.ok, r.value, went], [true, 'answer', 1]); await tick();
+r = await chat.onAir('flood', go); assert.equal(r.sent, false, 'stop and send again straight away is held'); assert.match(r.text, /again in \d+ s/);
+page = await freshPage(); ws = await link('compA', page);
+assert.equal((await page.onAir('flood', go)).sent, false, 'so is another page');
+assert.equal((await page.onAir('trace', go)).sent, false, 'and a trace');
+assert.equal((await page.advert('zero')).ok, false, 'and the Advert panel');
+assert.equal(went, 1); assert.equal(sent.length, 0);
+skew += 61000;                                   // a trace holds the others while it is out, then for 10 s
+let back; p = page.onAir('trace', () => { went++; return new Promise((res) => { back = res; }); }, { busy: 30 }); await tick();
+assert.equal(went, 2); skew += 20000;
+assert.equal((await chat.onAir('trace', go)).sent, false, 'one trace at a time');
+back(1); assert.equal((await p).ok, true); await tick(); skew += 11000;
+const two = await Promise.all([chat.onAir('trace', go), page.onAir('trace', go)]);
+assert.equal(two.filter((x) => x.ok).length, 1); assert.equal(went, 3, 'two tabs at once: one goes out');
+await tick(); skew += 61000;
+r = await chat.onAir('flood', go, { still: () => false }); assert.equal(r.sent, false); assert.equal(went, 3, 'stopped in time: nothing goes out');
+await tick();
+r = await chat.onAir('flood', async () => { went++; throw new Error('timeout'); }); assert.deepEqual([r.ok, r.sent], [false, true], 'may have gone out, and waits as if it did'); await tick();
+assert.equal((await chat.onAir('flood', go)).sent, false);
+skew += 61000; offline = true;
+r = await chat.onAir('flood', go); assert.equal(r.sent, false); assert.match(r.text, /couldn't check/); assert.equal(went, 4);
+
 console.log('chat advert tests passed');
 process.exit(0);
