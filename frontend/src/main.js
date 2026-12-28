@@ -287,7 +287,7 @@ const W = {
     return service.quick(true);
   } },
   mtchat: { title: 'Meshtastic chat', desc: 'Read and send on Meshtastic right from the deck.', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return mtChatView(box, { drawer, compact: true }); } },
-  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true, onFollow: followIt }); } },
+  mcchat: { title: 'MeshCore chat', desc: 'Your companion chat on the deck (uses the companion link).', sizes: ['l', 'xl', 'full'], size: 'l', live: true, render: (el) => { const box = h('div', { class: 'w-chat' }); el.append(box); return chatView(box, { drawer, compact: true, onFollow: followIt, toast }); } },
 };
 const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['why', 'l'], ['mix', 'l'], ['nbrs', 'full'], ['noisechart', 'l'], ['pi', 'l']];
 const sv = (m, t) => series(m, t).map((p) => p[1]);
@@ -603,11 +603,11 @@ views.chat = (root) => {
     if (lay === 'both') {
       const a = h('div', { class: 'chatcol' }), b = h('div', { class: 'chatcol' });
       box.append(h('div', { class: 'chat-duo' }, a, b));
-      undo.push(chatView(a, { drawer, compact: true, onFollow: followIt }), mtChatView(b, { drawer, compact: true }));
+      undo.push(chatView(a, { drawer, compact: true, onFollow: followIt, toast }), mtChatView(b, { drawer, compact: true }));
     } else {
       const c = h('div');
       box.append(c);
-      undo.push(lay === 'meshcore' ? chatView(c, { drawer, onFollow: followIt }) : mtChatView(c, { drawer }));
+      undo.push(lay === 'meshcore' ? chatView(c, { drawer, onFollow: followIt, toast }) : mtChatView(c, { drawer }));
     }
   }
   paint();
@@ -668,6 +668,7 @@ views.settings = (root) => {
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Chat and alerts' })),
       opt('chatLayout', 'Chat page shows', [['both', 'Both meshes'], ['meshcore', 'MeshCore'], ['meshtastic', 'Meshtastic']]),
       opt('sound', 'Sound for new messages', [['off', 'Off'], ['dm', 'Direct only'], ['all', 'All messages']], 'A soft chime while Scope is open'),
+      opt('react', 'Sending reactions', [[true, 'On'], [false, 'Off']], 'MeshCore has no reaction field, so each one is a message and a packet of airtime'),
       opt('verify', 'Verified mark', [[true, 'On'], [false, 'Off']], 'Needs Hoptics Network on'),
       opt('verifyN', 'Observers needed', [[1, '1'], [2, '2'], [3, '3'], [5, '5']], 'Your own boards don\'t count'),
       opt('refresh', 'Dashboard refresh', [[30, '30 s'], [15, '15 s'], [60, '60 s']])),

@@ -12,6 +12,7 @@ const MAX_FRAME = 4096;
 const HIST_PAGE = 500;         // openHop's largest page of message history
 const HIST_PAGES = 40;         // how far back to look, newest first (40 pages = 20,000 messages)
 const enc = new TextEncoder();
+const REACTS = ['👍', '😂', '🤘', '❤️', '🙏', '😮'];   // the quick picks; every one costs a packet
 const ADVERT_WAIT = { zero: 10, flood: 60 };   // seconds before the next advert, so a busy finger can't spam the mesh
 const ADVERT_TIMEOUT = 30000;                  // openHop answers once it has transmitted, which can wait on a busy channel
 
@@ -506,6 +507,34 @@ export function verifyInfo(m) {
   return { on: prefs.get('verify') !== false, feedOn, need, n, where, ok: prefs.get('verify') !== false && feedOn && n >= need };
 }
 
+// ---------- reactions ----------
+// MeshCore has no reaction field, so a reaction travels as text: the mention of whoever is being
+// reacted to, then nothing but emoji. Some apps add a short code for the message on a second line.
+// Nothing on the air carries a message id, so that code can't be resolved here; it is only used to
+// recognise the shape, and is kept so it can be shown. In a direct message there is only one other
+// person, so a bare emoji counts there too.
+const EMOJI_RUN = /^(?:\p{Extended_Pictographic}|\p{Emoji_Modifier}|\uFE0F|\u200D|\s)+$/u;
+const HAS_EMOJI = /\p{Extended_Pictographic}/u;
+export function reactionOf(text, { dm = false } = {}) {
+  const t = String(text ?? '').trim();
+  if (!t || t.length > 80) return null;
+  const nl = t.indexOf('\n');
+  const code = nl >= 0 ? t.slice(nl + 1).trim() : '';
+  if (nl >= 0 && !/^[0-9a-z]{6,12}$/i.test(code)) return null;      // a second line that isn't a code is a message
+  const head = (nl >= 0 ? t.slice(0, nl) : t).trim();
+  const at = /^@\[([^\]\n]{1,32})\]\s*(.*)$/u.exec(head);
+  const emoji = (at ? at[2] : head).trim();
+  if (!emoji || !EMOJI_RUN.test(emoji) || !HAS_EMOJI.test(emoji)) return null;
+  if (!at && !dm) return null;                                      // on a channel it has to say who it is for
+  return { to: at ? at[1].trim() : '', emoji: [...emoji].slice(0, 8).join(''), code };
+}
+// What a reaction is for: on a channel the mention names them, so match that name; in a direct
+// message a bare emoji answers the last thing the other side said.
+export function reactionTarget(rows, m, r, me) {
+  const want = (x) => (r.to ? (x.mine ? mentionName(me) === r.to : mentionName(x.from) === r.to) : x.mine !== m.mine);
+  return (rows.findLast ? rows.findLast(want) : [...rows].reverse().find(want)) || null;
+}
+
 // ---------- @ mentions ----------
 // A name as it goes inside @[Name]: no brackets or control characters, 32 characters at most.
 export const mentionName = (n) => String(n ?? '').replace(/[\[\]\p{Cc}]/gu, '').trim().slice(0, 32).trim();
@@ -529,7 +558,7 @@ export function mentionList(s, q, max = 30) {
 }
 
 // ---------- view ----------
-export function chatView(root, { drawer, compact = false, onFollow = null }) {
+export function chatView(root, { drawer, compact = false, onFollow = null, toast = () => {} }) {
   let unsub = chat.on('change', () => schedule());
   const unquick = prefs.get('verify') !== false ? service.quick(true) : () => {};   // fresher observer counts while chat is open
   const unwatch = chat.watch();
@@ -707,27 +736,138 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
     const last = msgs.at(-1), older = !switched && last === shownLast;   // only the past changed: hold the place from the bottom
     shownKey = s.active; shownLast = last;
     const out = [];
-    msgs.forEach((m, i) => {
-      const at = m.at ?? m.t;
-      if (i ? day(at) !== day(msgs[i - 1].at ?? msgs[i - 1].t) : !today(at)) out.push(h('div', { class: 'day', text: today(at) ? 'Today' : date(at) }));
-      out.push(bubble(m, switched || painted.has(m) || (m.hid && !m.live))); painted.add(m);
+    const { list, chips } = fold(msgs, s.active?.[0] === 'd');
+    list.forEach(({ m, react }, i) => {
+      const at = m.at ?? m.t, prev = list[i - 1]?.m;
+      if (prev ? day(at) !== day(prev.at ?? prev.t) : !today(at)) out.push(h('div', { class: 'day', text: today(at) ? 'Today' : date(at) }));
+      out.push(bubble(m, switched || painted.has(m) || (m.hid && !m.live), chips.get(m), react)); painted.add(m);
     });
     const none = s.hist === 'loading' ? 'Loading earlier messages…' : s.hist === 'on' ? 'No messages here yet. New ones appear live.'
       : 'No messages yet in this session. New ones appear here live. To keep them after a refresh, turn on message history for this companion in openHop.';
     clear(t).append(...(out.length ? out : [h('div', { class: 'empty big', text: none })]));
     t.scrollTop = atBottom ? t.scrollHeight : older ? t.scrollHeight - t.clientHeight - below : top;
   }
-  function bubble(m, old) {
+  // Reaction-shaped messages are shown as chips on what they react to, so the thread doesn't
+  // carry a line of "@[Name]👍" and a code nobody can read. One that fits nothing here stays a message.
+  function fold(msgs, dm) {
+    const list = [], said = [], chips = new Map(), me = chat.s.self?.name;
+    for (const m of msgs) {
+      const r = typeof m.text === 'string' ? reactionOf(m.text, { dm }) : null;
+      const target = r ? reactionTarget(said, m, r, me) : null;
+      if (!r) said.push(m);
+      if (!target) { list.push({ m, react: r }); continue; }
+      const on = chips.get(target) || [];
+      // the same person reacting again with the same emoji is one reaction, not two
+      if (!on.some((c) => c.emoji === r.emoji && c.by === (m.mine ? 'You' : m.from))) {
+        on.push({ emoji: r.emoji, by: m.mine ? 'You' : m.from, mine: !!m.mine, t: m.t, code: r.code });
+        chips.set(target, on);
+      }
+    }
+    return { list, chips };
+  }
+  function reactRow(on) {
+    const by = (c) => `${c.by} at ${clock(c.t)}${c.code ? ` (their app's code for it: ${c.code})` : ''}`;
+    const byEmoji = new Map();
+    for (const c of on) byEmoji.set(c.emoji, [...(byEmoji.get(c.emoji) || []), c]);
+    return h('div', { class: 'msg-reacts' }, [...byEmoji].map(([emoji, l]) =>
+      h('span', { class: `react-chip${l.some((c) => c.mine) ? ' mine' : ''}`, title: l.map(by).join('\n') },
+        h('span', { class: 'react-e', text: emoji }), l.length > 1 ? h('b', { text: String(l.length) }) : null)));
+  }
+  function bubble(m, old, on, react) {
     const ex = m.mine ? explain(m) : null, v = m.mine ? verifyInfo(m) : null;
-    return h('div', { class: `msg${m.mine ? ' mine' : ''}${old ? ' seen' : ''}` },
+    const open = (ev) => { if (!ev.target.closest('button')) openSheet(m, ev.currentTarget); };
+    const el = h('div', { class: `msg${m.mine ? ' mine' : ''}${old ? ' seen' : ''}${react ? ' react-only' : ''}`, onclick: open },
       !m.mine ? h('div', { class: 'msg-from', text: m.from }) : null,
-      h('div', { class: 'msg-b', text: m.text }),
+      react ? h('div', { class: 'msg-b' }, h('span', { class: 'react-e big', text: react.emoji }),
+        h('small', { text: react.to ? `reacted to ${react.to}` : 'reacted' })) : h('div', { class: 'msg-b', text: m.text }),
       h('div', { class: 'msg-meta' },
         h('span', { text: clock(m.t) }),
         m.mine ? h('button', { class: `det t-${ex.tone}`, type: 'button', onclick: () => detective(m) }, h('i', { class: 'dot' }), ex.title, ' ', icon('arrow', 12))
           : h('span', { text: `${m.hops === 'direct' ? 'direct' : m.hops != null ? `${m.hops} hop${m.hops === 1 ? '' : 's'}` : ''}${m.snr != null ? ` · ${m.snr} dB` : ''}` }),
         v?.ok ? h('span', { class: 'verified', title: `Heard by ${v.n} ${v.where} observer${v.n === 1 ? '' : 's'}` }, icon('check', 13), 'Verified') : null,
-        !m.mine && chat.s.active?.[0] === 'c' && m.from !== 'Unknown' ? h('button', { class: 'reply-btn', type: 'button', 'aria-label': `Reply to ${m.from}`, onclick: () => reply(m) }, icon('reply', 12), 'Reply') : null));
+        !m.mine && chat.s.active?.[0] === 'c' && m.from !== 'Unknown' ? h('button', { class: 'reply-btn', type: 'button', 'aria-label': `Reply to ${m.from}`, onclick: () => reply(m) }, icon('reply', 12), 'Reply') : null,
+        h('button', { class: 'more-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-label': `What you can do with this message from ${m.mine ? 'you' : m.from}`, onclick: (ev) => openSheet(m, ev.currentTarget.closest('.msg')) }, icon('grip', 13))));
+    if (on?.length) el.append(reactRow(on));
+    return el;
+  }
+
+  // ---------- what you can do with a message ----------
+  // One popover at a time, outside the thread so a repaint can't strand it. It holds the message
+  // itself, not its bubble, so every action still goes to the right message after a repaint.
+  let sheet = null, shut = null;
+  function closeSheet(back) {
+    if (!sheet) return;
+    sheet.remove(); sheet = null;
+    shut?.(); shut = null;
+    if (back?.isConnected) back.focus();
+  }
+  function place(el, anchor) {
+    const r = anchor.getBoundingClientRect(), b = el.getBoundingClientRect();
+    const room = window.innerHeight - r.bottom;
+    el.style.top = `${Math.max(8, room > b.height + 12 ? r.bottom + 6 : r.top - b.height - 6)}px`;
+    el.style.left = `${Math.max(8, Math.min(window.innerWidth - b.width - 8, r.left))}px`;
+  }
+  function openSheet(m, anchor) {
+    if (sheet?.dataset.for === String(m.t) + m.text) return closeSheet(anchor);
+    closeSheet();
+    const dm = chat.s.active?.[0] === 'd', theirs = !m.mine && m.from !== 'Unknown';
+    const items = [];
+    const act = (ic, label, fn, hint) => items.push(h('button', { class: 'msheet-i', type: 'button', role: 'menuitem', onclick: () => { closeSheet(anchor); fn(); } },
+      icon(ic, 15), h('span', null, label, hint ? h('small', { text: hint }) : null)));
+
+    if (theirs && (dm || chat.s.active?.[0] === 'c')) act('reply', 'Reply', () => reply(m));
+    if (theirs && !dm) {
+      const c = chat.s.contacts.find((x) => x.type === 1 && x.name === m.from);
+      if (c) act('chat', 'Message privately', () => chat.open(chat.key.dm(c.pk)), 'A direct message to them');
+    }
+    if (m.mine && (m.stage === 'unconfirmed' || m.stage === 'failed' || m.stage === 'past')) {
+      act('retry', 'Send again', () => resend(m, false), 'Sends the same text once more');
+      if (m.kind === 'dm') act('retry', 'Send again as flood', () => resend(m, true), 'Forgets the saved route and looks for a new one');
+    }
+    if (m.mine && m.hash && onFollow) act('reach', 'See where it went', () => onFollow(m.hash), 'Follow it through the mesh on Reach');
+    if (m.mine) act('arrow', 'Message Detective', () => detective(m), 'Every step, signal and receipt');
+    act('copy', 'Copy text', () => copy(m.text));
+
+    const row = !m.mine && REACTS.length && prefs.get('react') !== false
+      ? h('div', { class: 'msheet-r', role: 'group', 'aria-label': 'React' },
+        REACTS.map((e) => h('button', { class: 'react-pick', type: 'button', title: `React with ${e}`, onclick: () => { closeSheet(anchor); react(m, e); } }, e)))
+      : null;
+
+    sheet = h('div', { class: 'msheet glass', role: 'menu', 'aria-label': 'Message actions' }, row, h('div', { class: 'msheet-l' }, items));
+    sheet.dataset.for = String(m.t) + m.text;
+    document.body.append(sheet);
+    place(sheet, anchor);
+    (sheet.querySelector('button') || sheet).focus();
+    const away = (ev) => { if (!sheet.contains(ev.target)) closeSheet(); };
+    const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closeSheet(anchor); } };
+    const go = () => closeSheet();
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('resize', go);
+    window.addEventListener('scroll', go, true);
+    shut = () => {
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('resize', go);
+      window.removeEventListener('scroll', go, true);
+    };
+  }
+  async function copy(text) {
+    try { await navigator.clipboard.writeText(String(text ?? '')); toast('Copied.'); }
+    catch { toast("This browser wouldn't let Scope use the clipboard."); }
+  }
+  // A reaction is a message like any other: one packet, counted against the same 160 bytes.
+  async function react(m, emoji) {
+    const dm = chat.s.active?.[0] === 'd';
+    const text = dm ? emoji : `@[${mentionName(m.from)}]${emoji}`;
+    if (chat.size(text) > chat.room()) return toast('No room left for a reaction on this one.');
+    await chat.send(text);
+  }
+  // retry() answers with the new message, or with nothing when the link was gone (it says why on m.err)
+  async function resend(m, flood) {
+    const r = await chat.retry(m, flood);
+    if (!r) return toast(m.err || 'The companion refused it.');
+    toast(r.stage === 'failed' ? (r.err || 'The companion refused it.') : `Sent again to the same ${m.kind === 'ch' ? 'channel' : 'contact'}.`);
   }
   function detective(m) {
     const ex = explain(m);
@@ -797,5 +937,5 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
   }
   const kv = (k, v) => [h('dt', { text: k }), h('dd', { text: v })];
   render();
-  return () => { unsub(); unwatch(); unquick(); cancelAnimationFrame(frame); };
+  return () => { closeSheet(); unsub(); unwatch(); unquick(); cancelAnimationFrame(frame); };
 }
