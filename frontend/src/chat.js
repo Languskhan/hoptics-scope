@@ -1,6 +1,8 @@
 // Hoptics Scope — companion chat over openHop's /ws/companion_frame, with Message Detective.
 import Connection from '../node_modules/@liamcottle/meshcore.js/src/connection/connection.js';
 import Constants from '../node_modules/@liamcottle/meshcore.js/src/constants.js';
+import { frameOk, standIn, traceSignals } from './frames.js';
+import { sentHere } from './reachlib.js';
 import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, service, saveConfig, randomId, PLUGIN_ID } from './core.js';
 
 // Only these companion commands may leave the page. Key export/import, reboot,
@@ -8,17 +10,19 @@ import { h, clear, icon, api, token, wsUrl, feed, hex, clock, emitter, prefs, se
 const ALLOWED = new Set([1, 2, 3, 4, 5, 7, 10, 13, 22, 31, 36, 56]);
 const MAX_TEXT = 160;          // MeshCore's text limit, in bytes; on a channel your name counts too
 const MAX_MSGS = 300;          // per conversation, in memory only
-const MAX_FRAME = 4096;
+const MAX_NAME = 32;           // the longest node name, held back when yours isn't known yet
+const MAX_FRAME = 512;         // openHop sends 176 bytes at most; a bad length must not swallow the frames after it
 const HIST_PAGE = 500;         // openHop's largest page of message history
 const HIST_PAGES = 40;         // how far back to look, newest first (40 pages = 20,000 messages)
 const enc = new TextEncoder();
 const ADVERT_WAIT = { zero: 10, flood: 60 };   // seconds before the next advert, so a busy finger can't spam the mesh
 const ADVERT_TIMEOUT = 30000;                  // openHop answers once it has transmitted, which can wait on a busy channel
 
-class WsFrameConnection extends Connection {
+export class WsFrameConnection extends Connection {
   constructor(url) {
     super();
     this.buf = new Uint8Array(0);
+    this.bad = 0;                  // malformed frames thrown away on this link
     this.ws = new WebSocket(url);
     this.ws.binaryType = 'arraybuffer';
     this.ws.onopen = () => this.onConnected();
@@ -38,9 +42,22 @@ class WsFrameConnection extends Connection {
       if (b.length < 3 + len) break;
       const frame = b.slice(3, 3 + len);
       b = b.subarray(3 + len);
+      if (!frameOk(frame)) { this.drop(frame); continue; }
       try { this.onFrameReceived(frame); } catch (e) { console.warn('frame', e); }
     }
-    this.buf = b.length > 16384 ? new Uint8Array(0) : b.slice();
+    this.buf = b.slice();              // at most one unfinished frame
+  }
+  drop(frame) {
+    this.bad += 1;
+    if (this.bad <= 5) console.warn(`malformed frame dropped: code ${frame[0]}, ${frame.length} bytes (${this.bad} on this link)`);
+    const say = standIn(frame[0]);
+    if (say) this.emit(...say);
+  }
+  // meshcore.js reads one signal per byte of the path, which runs off the end when repeaters use 2 or 3-byte codes
+  onTraceDataPush(r) {
+    const reserved = r.readByte(), pathLen = r.readUInt8(), flags = r.readUInt8();
+    this.emit(Constants.PushCodes.TraceData, { reserved, pathLen, flags, tag: r.readUInt32LE(), authCode: r.readUInt32LE(),
+      pathHashes: r.readBytes(pathLen), pathSnrs: r.readBytes(traceSignals(pathLen, flags)), lastSnr: r.readInt8() / 4 });
   }
   async sendToRadioFrame(data) {
     const u8 = Uint8Array.from(data);
@@ -90,6 +107,7 @@ export const chat = (() => {
     if (!token()) return set('error', 'Sign in to the openHop dashboard first.');
     disconnect();
     if (name !== s.name) { s.active = null; s.channels = []; s.contacts = []; }
+    s.self = null;                     // its name sets how long a message can be: never the last companion's
     s.convos = store(name).convos; s.unread = store(name).unread; s.hist = '';
     s.name = name; set('connecting');
     const c = new WsFrameConnection(wsUrl('/ws/companion_frame', { token: token(), companion_name: name }));
@@ -208,13 +226,17 @@ export const chat = (() => {
 
   // Reads waiting messages, one reader per link. A link that drops mid-request leaves its reader
   // waiting for good, so the next link must never have to wait for it.
-  const draining = new WeakSet();
+  const draining = new WeakMap();   // link -> was there another notice while it was being read
   async function drain(link) {
-    if (conn !== link || draining.has(link)) return; draining.add(link);
+    if (conn !== link) return;
+    if (draining.has(link)) { draining.set(link, true); return; }   // it may have been told "no more" just before this one came in
+    draining.set(link, false);
     try {
       for (let i = 0; i < 1000; i++) {
         const m = await link.syncNextMessage();
-        if (!m || conn !== link) break;   // a late answer from a replaced link is not this companion's
+        if (conn !== link) break;
+        if (!m && draining.get(link)) { draining.set(link, false); continue; }
+        if (!m) break;   // a late answer from a replaced link is not this companion's
         if (m.channelMessage) {
           const cm = m.channelMessage;
           add(key.ch(cm.channelIdx), { ...named(String(cm.text || '').slice(0, 400)), t: cm.senderTimestamp, hops: hopsOf(cm.pathLen), snr: cm.snr });
@@ -236,9 +258,9 @@ export const chat = (() => {
         m.repeats.push({ snr: p.snr, rssi: p.rssi, t: p.timestamp });
         m.stage = m.stage === 'delivered' ? 'delivered' : 'repeated';
         bus.emit('change');
-      // Our own send: transmitted with no inbound path (forwards always carry original_path).
+      // Our own send: it started here, and wasn't passed on for someone else.
       // The window is wide because LBT retries and the TX delay can hold it for many seconds.
-      } else if (!m.hash && p.transmitted && p.original_path == null && p.type === (m.kind === 'dm' ? 2 : 5)
+      } else if (!m.hash && sentHere(p) && p.type === (m.kind === 'dm' ? 2 : 5)
         && p.timestamp >= m.t - 5 && p.timestamp - m.t < 60
         && (p.payload_length == null || p.payload_length >= new TextEncoder().encode(m.text).length) && !pending.some((o) => o !== m && o.hash === p.packet_hash)) {
         m.hash = p.packet_hash; m.airtime = p.airtime_ms; m.delay = p.tx_delay_ms; m.route = p.route;
@@ -283,6 +305,7 @@ export const chat = (() => {
     try {
       if (advertBusy && advertBusy.link === link) await advertBusy.done;   // both are answered with a plain OK: one at a time
       if (!link || link !== conn || s.name !== dest.companion) throw new Error(`Not sent: the link to companion ${dest.companion} changed. Connect it again to send.`);
+      if (size(text) > roomFor(dest.kind)) throw new Error(`Too long by ${size(text) - roomFor(dest.kind)} bytes, so it was not sent`);   // a retry, or your name got longer
       if (dest.kind === 'ch') {
         await link.sendChannelTextMessage(Number(dest.id), text);
         m.stage = 'sent';
@@ -300,8 +323,15 @@ export const chat = (() => {
   }
   // Bytes left for text in the open conversation. On a channel, "Name: " is sent with the message
   // and counts; openHop cuts whatever is over the limit off the end without saying so.
-  const room = () => MAX_TEXT - (s.active?.[0] === 'c' ? enc.encode(`${s.self?.name || s.name}: `).length : 0);
+  // The name is the one openHop sends: the longer of what the link and the companion list say, or room for
+  // the longest there is until one of them has answered.
   const size = (text) => enc.encode(text).length;
+  function roomFor(kind) {
+    if (kind !== 'ch') return MAX_TEXT;
+    const names = [s.self?.name, s.companions.find((c) => c.companion_name === s.name)?.node_name].filter((n) => typeof n === 'string' && n);
+    return Math.max(0, MAX_TEXT - 2 - (names.length ? Math.max(...names.map(size)) : MAX_NAME));
+  }
+  const room = () => roomFor(s.active?.[0] === 'c' ? 'ch' : 'dm');
   async function send(text) {
     text = String(text || '').trim();
     if (!text || !conn || !s.active || size(text) > room()) return;
@@ -537,7 +567,9 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
   const input = h('textarea', { class: 'composer-in', rows: 1, placeholder: 'Message on MeshCore', 'aria-label': 'MeshCore message' });
   const counter = h('span', { class: 'composer-n', text: `0/${MAX_TEXT}` });
   const over = () => chat.size(input.value.trim()) > chat.room();
+  let shownRoom = null;
   const count = () => {
+    shownRoom = chat.room();
     counter.textContent = `${chat.size(input.value.trim())}/${chat.room()}`;
     counter.classList.toggle('over', over());
     counter.title = chat.s.active?.[0] === 'c' ? 'Bytes. Your name is sent with a channel message and counts towards the 160.' : 'Bytes';
@@ -646,7 +678,7 @@ export function chatView(root, { drawer, compact = false, onFollow = null }) {
     if (draftFor !== draftKey()) {
       if (draftFor) drafts.set(draftFor, input.value);
       draftFor = draftKey(); input.value = drafts.get(draftFor) || ''; closeMenu(); count();
-    }
+    } else if (chat.room() !== shownRoom) count();   // your name was changed or has just been learned
     // conversation list / picker: rebuilt only when something it shows changed
     const lists = groups(s), title = lists.dm.concat(lists.ch, lists.people, lists.infra).find((x) => x.k === s.active)?.name;
     const sum = (l) => l.reduce((a, x) => a + (x.n || 0), 0);

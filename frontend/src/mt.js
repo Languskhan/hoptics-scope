@@ -1,7 +1,7 @@
 // Hoptics Scope — Meshtastic: the node (its own Wi-Fi, a Hoptics MT radio's signed-in dashboard, a computer running Hoptics Link, or the Pi's USB), its mesh, and Meshtastic chat.
 // Data comes from the Scope service (runtime.json); messages go out through the plugin settings,
 // saved without a restart. Nothing here talks to the node directly.
-import { h, clear, swap, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
+import { tempText, h, clear, swap, icon, saveConfig, service, randomId, num, ago, dur, clock, prefs, geo, dist, compass, linkQuality, emitter } from './core.js';
 import { HW } from './hw.js';
 import { timeChart, ring, spark } from './charts.js';
 import { dopplerMap } from './map.js';
@@ -83,7 +83,7 @@ export function mtExplain(m) {
     case 'heard': return { tone: 'good', title: dm ? 'Relayed' : 'Heard relayed', text: `A neighbour was heard passing it on${m.rtt ? ` after ${m.rtt} s` : ''}. ${dm ? 'Still waiting for the other node to confirm it arrived.' : 'Channel messages have no read receipt, but it is spreading.'}` };
     case 'delivered': return { tone: 'good', title: 'Delivered', text: `The other node confirmed it${m.rtt ? ` in ${m.rtt} s` : ''}.` };
     case 'failed': return { tone: 'bad', title: 'Not delivered', text: `${m.err ? m.err[0].toUpperCase() + m.err.slice(1) : 'It failed'}.` };
-    case 'quiet': return { tone: 'warn', title: dm ? 'No receipt' : 'No echo heard', text: dm ? 'It went out, but no receipt came back. The other node may be off, out of range, or not have your key yet.' : 'It went out, but no neighbour was heard passing it on. Nobody nearby may be listening right now.' };
+    case 'quiet': return { tone: 'warn', title: dm ? 'No receipt' : 'Not heard back', text: dm ? 'It went out, but no receipt came back. The other node may be off, out of range, or not have your key yet.' : 'It went out, but no neighbour was heard passing it on. Nobody nearby may be listening right now.' };
     case 'unknown': return { tone: 'mute', title: 'Unknown', text: 'Scope restarted before the node answered.' };
     default: return { tone: 'mute', title: '', text: '' };
   }
@@ -285,7 +285,6 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
     const at = myPos(m, home());
     const g = at && n.lat && n.lon ? geo(at.lat, at.lon, n.lat, n.lon) : null;
     const lq = linkQuality(n.snr, mtSf());
-    const temp = (c) => (prefs.get('temp') === 'F' ? `${num(c * 9 / 5 + 32, 1)} °F` : `${num(c, 1)} °C`);
     drawer(nodeName(n), h('div', null,
       h('div', { class: 'node-hero' }, ring(lq.pct, { label: n.snr != null ? num(n.snr, 1) : '—', sub: 'dB SNR', tone: lq.tone, size: 120 }),
         h('div', null, h('div', { class: `verdict t-${lq.tone}` }, h('b', { text: n.snr == null ? 'Not heard directly yet' : `${lq.label} link` }), h('p', { text: n.hops === 0 ? 'Heard directly by your node.' : n.hops != null ? `${n.hops} hop${n.hops === 1 ? '' : 's'} away.` : 'Hop count unknown.' })))),
@@ -293,7 +292,7 @@ export function meshtasticView(root, { drawer, closeDrawer, home, goChat }) {
         ['Distance', g ? `${dist(g.km)} ${compass(g.deg)} (${Math.round(g.deg)}°)` : 'No position shared'], ['Altitude', n.alt != null ? `${n.alt} m` : '—'],
         ['Battery', n.bat == null ? '—' : n.bat > 100 ? 'On external power' : `${n.bat}%${n.v ? ` · ${num(n.v, 2)} V` : ''}`], ['Channel use', n.cu != null ? `${num(n.cu, 1)}%` : '—'], ['Airtime', n.au != null ? `${num(n.au, 1)}%` : '—'],
         ['Uptime', n.up != null ? dur(n.up) : '—'], ['Signal', n.rssi ? `${num(n.snr, 1)} dB SNR · ${n.rssi} dBm` : '—'], ['Via MQTT', n.mqtt ? 'Yes, heard through the internet' : 'No'],
-        ['Temperature', n.temp != null ? temp(n.temp) : '—'], ['Humidity', n.hum != null ? `${num(n.hum, 0)}%` : '—'], ['Pressure', n.press != null ? `${num(n.press, 1)} hPa` : '—'],
+        ['Temperature', tempText(n.temp)], ['Humidity', n.hum != null ? `${num(n.hum, 0)}%` : '—'], ['Pressure', n.press != null ? `${num(n.press, 1)} hPa` : '—'],
         ['Last heard', ago(n.last)], ['Position', n.lat ? `${n.lat.toFixed(4)}, ${n.lon.toFixed(4)}` : '—']].filter(([key, v]) => v !== '—' || ['Battery', 'Distance', 'Last heard'].includes(key)).map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v })])),
       h('div', { class: 'row gap' }, h('button', { class: 'btn primary', type: 'button', onclick: () => { mt.open(`d:${n.n}`); closeDrawer(); goChat('meshtastic'); } }, icon('chat'), 'Message'),
         h('button', { class: 'btn ghost', type: 'button', onclick: () => navigator.clipboard?.writeText(n.id) }, icon('copy'), 'Copy ID'))));

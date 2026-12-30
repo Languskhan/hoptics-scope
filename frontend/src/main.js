@@ -1,5 +1,5 @@
 // Hoptics Scope — app shell, views and drill-down drawer.
-import { h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, minutes, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops, place } from './core.js';
+import { tempText, h, clear, swap, typingIn, icon, reticle, api, AuthError, feed, token, prefs, startSessionRefresh, saveConfig, service, UI_VERSION, loadSelf, radio, minutes, typeName, routeName, PAYLOAD_KEY, num, ago, dur, clock, bytes, short, geo, dist, compass, linkQuality, noiseVerdict, hops, place } from './core.js';
 import { snrLimit, GOOD_DB, FAIR_DB, dropInfo, whereWent, pathStory, HELP, CHECKED } from './facts.js';
 import { spark, timeChart, bars, ring, radar, heatmap, sankey, honeycomb, linkScatter, nodeTone } from './charts.js';
 import { chatView, chat } from './chat.js';
@@ -275,7 +275,7 @@ const W = {
         ring(me.bat > 100 ? 1 : (me.bat || 0) / 100, { label: me.bat > 100 ? 'USB' : `${num(me.bat)}%`, sub: 'Battery', tone: me.bat < 20 ? 'bad' : 'good', size: 92 }),
         ring(Math.min(1, (me.cu || 0) / 50), { label: `${num(me.cu, 1)}%`, sub: 'Channel use', tone: 'c1', size: 92 }),
         ring(Math.min(1, hour / 50), { label: num(hour), sub: 'Heard this hour', tone: 'c3', size: 92 }))
-        : h('div', { class: 'empty' }, h('p', { text: 'Connect a Meshtastic node (on its Wi-Fi, your computer or the Pi) to see it here.' }), h('button', { class: 'btn sm', type: 'button', onclick: () => go('meshtastic'), text: 'Set up Meshtastic' }))));
+        : h('div', { class: 'empty' }, h('p', { text: (m?.settings?.mt_mode !== 'off' && m?.error) || 'Connect a Meshtastic node (on its Wi-Fi, your computer or the Pi) to see it here.' }), h('button', { class: 'btn sm', type: 'button', onclick: () => go('meshtastic'), text: 'Set up Meshtastic' }))));
     if (live) el.lastChild.classList.add('clickable-card'), el.lastChild.addEventListener('click', () => go('meshtastic'));
     return service.quick(true);
   } },
@@ -292,7 +292,6 @@ const W = {
 const DEFAULT_LAYOUT = [['hero', 'full'], ['heard', 's'], ['fwd', 's'], ['drops', 's'], ['signal', 's'], ['neigh', 's'], ['noise', 's'], ['traffic', 'full'], ['why', 'l'], ['mix', 'l'], ['nbrs', 'full'], ['noisechart', 'l'], ['pi', 'l']];
 const sv = (m, t) => series(m, t).map((p) => p[1]);
 const fmtTime = (d, secs) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', ...(secs ? { second: '2-digit' } : {}), hour12: prefs.get('clock24') ? false : undefined });
-const tempText = (c) => (c == null ? '—' : prefs.get('temp') === 'F' ? `${num(c * 9 / 5 + 32)}°F` : `${num(c)}°C`);
 
 function cleanLayout(l) {
   if (!Array.isArray(l)) return null;
@@ -629,7 +628,7 @@ views.system = (root) => {
         ring((hw.cpu?.usage_percent || 0) / 100, { label: `${num(hw.cpu?.usage_percent)}%`, sub: `CPU · ${hw.cpu?.count || '?'} cores` }),
         ring((hw.memory?.usage_percent || 0) / 100, { label: `${num(hw.memory?.usage_percent)}%`, sub: `${bytes(hw.memory?.used)} of ${bytes(hw.memory?.total)}`, tone: 'c2' }),
         ring((hw.disk?.usage_percent || 0) / 100, { label: `${num(hw.disk?.usage_percent)}%`, sub: `${bytes(hw.disk?.free)} free`, tone: 'c3' }),
-        ring(Math.min(1, (hw.temperatures?.cpu_thermal || 0) / 85), { label: `${num(hw.temperatures?.cpu_thermal, 1)}°C`, sub: 'CPU temperature', tone: (hw.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'good' })),
+        ring(Math.min(1, (hw.temperatures?.cpu_thermal || 0) / 85), { label: tempText(hw.temperatures?.cpu_thermal), sub: 'CPU temperature', tone: (hw.temperatures?.cpu_thermal || 0) > 70 ? 'warn' : 'good' })),
       h('dl', { class: 'kv cols' }, [['Kernel', hw.system?.kernel], ['System uptime', dur(hw.system?.uptime)], ['Load (1/5/15 min)', hw.cpu?.load_avg ? Object.values(hw.cpu.load_avg).map((x) => num(x, 2)).join(' · ') : '—'], ['Network sent', bytes(hw.network?.bytes_sent)], ['Network received', bytes(hw.network?.bytes_recv)], ['CPU clock', hw.cpu?.frequency ? `${num(hw.cpu.frequency)} MHz` : '—']].map(([k, v]) => [h('dt', { text: k }), h('dd', { text: v ?? '—' })]))),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Companions' })), comps),
     h('section', { class: 'card glass' }, h('header', { class: 'card-h' }, h('h3', { text: 'Scope security' }), icon('shield')),

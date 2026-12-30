@@ -1,6 +1,6 @@
 // The Reach sums: routes, distances, guesses, the sent log and the new-node verdicts. Run: node tests/test_reachlib.mjs
 import assert from 'node:assert/strict';
-import { follow, sentLog, testVerdict, kmBetween, bearing, choose, pathOf } from '../frontend/src/reachlib.js';
+import { follow, sentLog, sentHere, sentWords, testVerdict, kmBetween, bearing, choose, pathOf } from '../frontend/src/reachlib.js';
 
 // Sacramento to San Francisco is about 121 km, bearing south-west
 const sac = { lat: 38.5816, lon: -121.4944 }, sf = { lat: 37.7749, lon: -122.4194 };
@@ -39,6 +39,28 @@ const s = sentLog(P, '94d1f45e');
 assert.deepEqual(s.map((x) => x.hash), ['AA11', 'CC33']);
 assert.deepEqual(s[0].next, [{ code: 'BBBB', snr: 4 }, { code: 'CCCC', snr: null }]); assert.equal(s[0].copies, 2); assert.equal(s[1].next.length, 0);
 assert.deepEqual(pathOf('{"a":1}'), []); assert.deepEqual(pathOf('[1,"zz","<b>"]'), []); assert.equal(sentLog(P, '').length, 2);
+
+// a message you wrote starts here, so your code is never in its path: the first code is who picked it up from you
+const M = [
+  { packet_hash: 'DD44', timestamp: 50, type: 5, route: 1, transmitted: 1, original_path: null, forwarded_path: '[]' },
+  { packet_hash: 'DD44', timestamp: 51, type: 5, route: 1, transmitted: 0, snr: 6, original_path: '["BBBB"]' },
+  { packet_hash: 'DD44', timestamp: 52, type: 5, route: 1, transmitted: 0, snr: 2, original_path: '["CCCC","DDDD"]' },
+  { packet_hash: 'DD44', timestamp: 53, type: 5, route: 1, transmitted: 0, snr: 2, original_path: '["94D1","DDDD"]' },
+  // passed on for a node heard directly: openHop has no path in for it either, but it left with our code
+  { packet_hash: 'EE55', timestamp: 40, type: 5, route: 1, transmitted: 1, original_path: null, forwarded_path: '["94D1"]' },
+  { packet_hash: 'EE55', timestamp: 41, type: 5, route: 1, transmitted: 0, snr: 6, original_path: '["BBBB"]' },
+  { packet_hash: 'EE55', timestamp: 42, type: 5, route: 1, transmitted: 0, snr: 3, original_path: '["94D1","CCCC"]' }];
+const [mine, relay] = sentLog(M, '94d1f45e');
+assert.equal(mine.own, true); assert.deepEqual(mine.next, [{ code: 'BBBB', snr: 6 }, { code: 'CCCC', snr: null }]);
+assert.equal(relay.own, false); assert.deepEqual(relay.next, [{ code: 'CCCC', snr: 3 }]);
+assert.equal(sentHere({ transmitted: 0, original_path: null }), false);
+
+// a row never calls a packet lost when others had it
+assert.deepEqual(sentWords([], { hops: 18, obs: 16, all: true }, true), { main: 'Reached others, not heard back', sub: '18 repeaters carried it, 16 observers heard it', ok: true });
+assert.equal(sentWords([], { hops: 0, obs: 1, all: false }, true).sub, '1 observer heard it so far');
+assert.equal(sentWords(['A', 'B?'], { hops: 1, obs: 1, all: true }, true).sub, '1 repeater carried it, 1 observer heard it');
+assert.deepEqual(sentWords([], null, true), { main: 'Not heard back', sub: 'tap to see who got it', ok: false });
+assert.equal(sentWords([], null, false).sub, ''); assert.equal(sentWords([], { hops: 0, obs: 0, all: true }, true).sub, 'no reports from observers');
 
 // verdicts
 assert.equal(testVerdict(null).title, 'Nobody heard it');

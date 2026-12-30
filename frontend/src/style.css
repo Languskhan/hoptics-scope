@@ -45,6 +45,12 @@ button { cursor: pointer; }
 .nav-i.on .ico { color: var(--c1); }
 .side-f { margin-top: auto; }
 .side-link { color: var(--ink3); text-decoration: none; font-size: 12.5px; } .side-link:hover { color: var(--ink); }
+@media (min-width: 761px) {   /* a short window scrolls the menu by itself; the side padding keeps the marker beside the open page */
+  .side { height: 100dvh; } .side > .brand, .side-f { flex: none; }
+  .nav { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 0 -16px; padding: 0 16px; }
+  .nav-i { flex: none; }
+}
+@media (min-width: 761px) and (max-height: 760px) { .side { padding: 14px 16px; gap: 12px; } .nav { gap: 1px; } .nav-i { padding: 7px 14px; } }
 .col { min-width: 0; display: flex; flex-direction: column; }
 .top { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; align-items: center; padding: 18px 32px; backdrop-filter: blur(16px); background: linear-gradient(180deg, rgba(4, 6, 10, .85), rgba(4, 6, 10, .4)); border-bottom: 1px solid var(--line); }
 .page-t { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: .01em; }
@@ -568,7 +574,7 @@ html.compact .restart-note { margin: 12px 20px -4px; } html.kiosk .restart-note 
 .rp-hops .me { border-color: var(--c1); color: var(--c1); } .rp-hops .q { border-style: dashed; } .rp-hops .end { border-color: var(--c2); color: var(--c2); }
 .rc-form { display: grid; gap: 10px; } .rc-form .search { max-width: 420px; } .rc-form p { margin: 0; max-width: 70ch; }
 .prow.rc-near { grid-template-columns: minmax(0, 1fr) 90px 110px; } .prow.rc-old { grid-template-columns: minmax(0, 1fr) 110px minmax(0, 1.2fr); }
-.rc-none { color: var(--ink3); } .prow.rc-tx > .rc-names { white-space: normal; overflow-wrap: anywhere; } .rc-wait p { margin: 10px 0 0; } .v-reach .search { min-width: 220px; }
+.rc-none { color: var(--ink3); } .rc-names small, .rc-none small { display: block; color: var(--ink3); font-size: 11.5px; } .prow.rc-tx > .rc-names { white-space: normal; overflow-wrap: anywhere; } .rc-wait p { margin: 10px 0 0; } .v-reach .search { min-width: 220px; }
 .rc-get { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px 22px; } .v-reach .card-h .row { margin: 0; } .rc-get b { display: block; font-weight: 500; margin-bottom: 3px; } .rc-get span { color: var(--ink2); font-size: 13px; line-height: 1.4; }
 .prow.rc-row > span, .prow.rc-near > span, .prow.rc-tx > span { display: block; }
 .rc-two { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); gap: 16px; align-items: start; }
