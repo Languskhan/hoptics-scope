@@ -3,10 +3,11 @@
 // listed, with its full licence text, in THIRD_PARTY_NOTICES.txt (shipped in the wheel) and
 // at the top of app.js. The build fails if a bundled package has no licence file.
 import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
 import { mkdirSync, copyFileSync, rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 const version = JSON.parse(readFileSync(new URL('../openhop-plugin.json', import.meta.url), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('bad version in openhop-plugin.json');
-const out = new URL('../share/openhop/plugins/hoptics.scope/ui/', import.meta.url).pathname;
+const out = fileURLToPath(new URL('../share/openhop/plugins/hoptics.scope/ui/', import.meta.url));
 const opts = { entryPoints: ['src/main.js'], bundle: true, format: 'esm', target: 'es2020', define: { 'process.env.NODE_ENV': '"production"', __SCOPE_VERSION__: JSON.stringify(version) } };
 
 // 1. which npm packages end up in the bundle

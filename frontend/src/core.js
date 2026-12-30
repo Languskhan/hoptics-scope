@@ -325,6 +325,7 @@ export function geo(lat1, lon1, lat2, lon2) {
   const x = Math.cos(lat1 * rad) * Math.sin(lat2 * rad) - Math.sin(lat1 * rad) * Math.cos(lat2 * rad) * Math.cos(dLon);
   return { km, deg: (Math.atan2(y, x) / rad + 360) % 360 };
 }
+export const tempText = (c) => (c == null || !isFinite(c) ? '—' : prefs.get('temp') === 'F' ? `${num((c * 9) / 5 + 32, 1)}°F` : `${num(c, 1)}°C`);
 export const dist = (km) => (km == null || !isFinite(km) ? '—' : prefs.get('units') === 'km' ? `${km.toFixed(km < 10 ? 1 : 0)} km` : `${(km * 0.621371).toFixed(km < 16 ? 1 : 0)} mi`);
 export const compass = (deg) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(deg / 45) % 8];
 

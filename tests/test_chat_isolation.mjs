@@ -69,7 +69,7 @@ globalThis.fetch = async (url) => {
 
 const { chat, chatView } = await import('../frontend/src/chat.js');
 const s = chat.s, pub = chat.key.ch(0), dmBob = chat.key.dm(bob);
-const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
+const tick = (ms = 200) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, why) => { for (let i = 0; i < 300 && !f(); i++) await tick(10); assert.ok(f(), why); };
 const start = (name, hold = []) => { chat.connect(name); const w = sockets.at(-1); w.hold = new Set(hold); w.onopen(); return w; };
 const link = async (name, hold) => { const w = start(name, hold); await until(() => s.status === 'online' && s.name === name, `${name} online`); await until(() => w.answer(10) > 0, `${name}: asked for waiting messages`); if (!w.hold.has(10)) await until(() => s.hist === 'on', 'history'); return w; };

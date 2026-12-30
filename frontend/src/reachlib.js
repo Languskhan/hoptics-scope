@@ -70,20 +70,33 @@ export function follow({ reports, look, seen, me = '', at = null, origin = null 
 // Who picked up your own transmissions, from your repeater's packet log alone: it hears the next repeater pass the
 // packet on, with your code in the path followed by theirs. Flood packets only (a direct one doesn't list who carried it).
 export const pathOf = (v) => { let p = v; if (typeof p === 'string') { try { p = JSON.parse(p); } catch { return []; } } return Array.isArray(p) ? p.map((x) => String(x).toUpperCase()).filter((x) => /^([0-9A-F]{2}){1,3}$/.test(x)).slice(0, 64) : []; };
+// Did this packet start here? Something you wrote has no path in or out; one passed on for another node leaves with your
+// code in its path. openHop stores no path in for either when the sender was heard directly.
+export const sentHere = (p) => !!p.transmitted && !pathOf(p.original_path).length && !pathOf(p.forwarded_path).length;
+
 export function sentLog(packets, me) {
   const out = new Map(), key = (p) => String(p.packet_hash || '').toUpperCase().slice(0, 16), flood = (p) => (p.route === 0 || p.route === 1) && p.type !== 9;
   const ME = String(me || '').toUpperCase();
-  for (const p of packets) if (p.transmitted && flood(p) && key(p)) { const o = out.get(key(p)); if (!o || p.timestamp < o.t) out.set(key(p), { hash: key(p), t: p.timestamp, type: p.type, hopsIn: pathOf(p.original_path).length, next: new Map(), copies: 0 }); }
+  for (const p of packets) if (p.transmitted && flood(p) && key(p)) { const o = out.get(key(p)); if (!o || p.timestamp < o.t) out.set(key(p), { hash: key(p), t: p.timestamp, type: p.type, hopsIn: pathOf(p.original_path).length, own: sentHere(p), next: new Map(), copies: 0 }); }
   if (ME.length >= 2) for (const p of packets) {
     const e = !p.transmitted && out.get(key(p));
     if (!e) continue;
-    const path = pathOf(p.original_path), i = path.findIndex((h) => ME.startsWith(h));
-    if (i < 0 || i === path.length - 1) continue;
+    const path = pathOf(p.original_path), at = path.findIndex((h) => ME.startsWith(h)), i = e.own ? -1 : at;   // yours starts here, so the first code picked it up from you
+    if ((e.own ? at === 0 : i < 0) || i === path.length - 1) continue;
     e.copies += 1;
     const n = path[i + 1], was = e.next.get(n);
     e.next.set(n, { code: n, snr: i + 2 === path.length ? Math.max(was?.snr ?? -99, p.snr ?? -99) : was?.snr ?? null });
   }
   return [...out.values()].map((e) => ({ ...e, next: [...e.next.values()] })).sort((a, b) => b.t - a.t);
+}
+
+// The right-hand side of a sent packet's row: what your repeater heard back, then what the server knows.
+//   names  who was heard passing it on    seen  { hops, obs, all } or null; all = the full lookup, not just the live count
+export function sentWords(names, seen, canAsk) {
+  const n = (x, w) => `${x} ${w}${x === 1 ? '' : 's'}`, far = !!seen && (seen.obs > 0 || seen.hops > 0);
+  const known = !far ? '' : seen.all ? `${n(seen.hops, 'repeater')} carried it, ${n(seen.obs, 'observer')} heard it` : `${n(seen.obs, 'observer')} heard it so far`;
+  if (names.length) return { main: names.join(', '), sub: known, ok: true };
+  return far ? { main: 'Reached others, not heard back', sub: known, ok: true } : { main: 'Not heard back', sub: seen?.all ? 'no reports from observers' : canAsk ? 'tap to see who got it' : '', ok: false };
 }
 
 // The weakest signal LoRa can still read, in dB SNR, by spreading factor (Semtech SX1276/SX1262 datasheets).
